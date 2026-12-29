@@ -131,7 +131,7 @@ export default function Code() {
   return (
     <pre
       className="
-        pointer-events-auto fixed inset-y-24 left-7 z-10 m-0
+        pointer-events-auto fixed bottom-20 left-7 top-[116px] z-10 m-0
         max-w-[55vw] overflow-x-hidden overflow-y-auto
         touch-pan-y select-text whitespace-pre
         font-mono text-[11px] leading-snug tracking-tight
