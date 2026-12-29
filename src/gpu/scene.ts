@@ -1,7 +1,6 @@
 import { initWithGLFallback, isGLRoot } from '@typegpu/gl'
 import { sdRoundedBox3d, sdSphere } from '@typegpu/sdf'
 import tgpu, { type TgpuRoot } from 'typegpu'
-import { fullScreenTriangle } from 'typegpu/common'
 import * as d from 'typegpu/data'
 import * as std from 'typegpu/std'
 
@@ -137,6 +136,21 @@ const roundedBoxNormal = tgpu.fn([d.vec3f, d.vec3f], d.vec3f)((p, b) => {
   const q = std.sub(std.abs(p), b)
   return std.normalize(std.mul(std.max(q, d.vec3f(0)), std.sign(p)))
 })`)
+
+// Pure `'use gpu'` fullscreen triangle vertex shader so both WebGPU AND @typegpu/gl WebGL2 transpile `uv` cleanly.
+const fullScreenVertex = tgpu.vertexFn({
+  in: { vertexIndex: d.builtin.vertexIndex },
+  out: { pos: d.builtin.position, uv: d.vec2f }
+})(({ vertexIndex }) => {
+  'use gpu'
+  const pos = [d.vec2f(-1.0, -1.0), d.vec2f(3.0, -1.0), d.vec2f(-1.0, 3.0)]
+  const uv = [d.vec2f(0.0, 1.0), d.vec2f(2.0, 1.0), d.vec2f(0.0, -1.0)]
+
+  return {
+    pos: d.vec4f(pos[vertexIndex], 0.0, 1.0),
+    uv: uv[vertexIndex]
+  }
+})
 
 // --- Pure GPU helper functions compiled by unplugin-typegpu ---
 
@@ -366,8 +380,9 @@ export async function mountTypeGpuScene(
   initialConfig: SceneConfig
 ): Promise<TypeGpuSceneHandle> {
   const root = await initWithGLFallback()
+  const useWebGL = isGLRoot(root)
 
-  $backend.set(isGLRoot(root) ? 'webgl2' : 'webgpu')
+  $backend.set(useWebGL ? 'webgl2' : 'webgpu')
 
   const context = root.configureContext({
     alphaMode: 'opaque',
@@ -395,20 +410,12 @@ export async function mountTypeGpuScene(
   let config = { ...initialConfig }
   let widthCss = canvas.clientWidth || window.innerWidth
   let heightCss = canvas.clientHeight || window.innerHeight
-  let dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+  let dpr = Math.min(window.devicePixelRatio || 1, widthCss < 768 ? 1.25 : 1.5)
 
-  let sceneTex = root
-    .createTexture({
-      format: 'rgba8unorm',
-      size: [
-        Math.max(1, Math.round(widthCss * dpr)),
-        Math.max(1, Math.round(heightCss * dpr))
-      ] as const
-    })
-    .$usage('sampled', 'render')
-
-  let sceneSampleView = sceneTex.createView()
-  let sceneRenderView = sceneTex.createView('render')
+  const initPw = Math.max(1, Math.round(widthCss * dpr))
+  const initPh = Math.max(1, Math.round(heightCss * dpr))
+  const initBw = Math.max(1, Math.ceil(initPw / 4))
+  const initBh = Math.max(1, Math.ceil(initPh / 4))
 
   const uniforms = root.createUniform(Uniforms, {
     activePoofs: 0,
@@ -435,16 +442,71 @@ export async function mountTypeGpuScene(
     grainIntensity: config.intensity,
     grainSize: config.size,
     grainTime: 0,
-    texelSize: d.vec2f(1 / (widthCss * dpr), 1 / (heightCss * dpr))
+    texelSize: d.vec2f(1 / initBw, 1 / initBh)
   })
 
-  const postLayout = tgpu.bindGroupLayout({
+  const singleTexLayout = tgpu.bindGroupLayout({
+    srcTex: { texture: d.texture2d(d.f32) }
+  })
+
+  const compositeLayout = tgpu.bindGroupLayout({
+    bloomTex: { texture: d.texture2d(d.f32) },
     sceneTex: { texture: d.texture2d(d.f32) }
   })
 
-  let postBindGroup = root.createBindGroup(postLayout, {
-    sceneTex: sceneSampleView
-  })
+  // Offscreen render targets + bind groups are WebGPU-only (@typegpu/gl does not support createBindGroup).
+  const makeOffscreen = (pw: number, ph: number) => {
+    const bw = Math.max(1, Math.ceil(pw / 4))
+    const bh = Math.max(1, Math.ceil(ph / 4))
+
+    const sceneTex = root
+      .createTexture({
+        format: 'rgba8unorm',
+        size: [pw, ph] as const
+      })
+      .$usage('sampled', 'render')
+
+    const bloomA = root
+      .createTexture({
+        format: 'rgba8unorm',
+        size: [bw, bh] as const
+      })
+      .$usage('sampled', 'render')
+
+    const bloomB = root
+      .createTexture({
+        format: 'rgba8unorm',
+        size: [bw, bh] as const
+      })
+      .$usage('sampled', 'render')
+
+    const sceneSample = sceneTex.createView()
+    const bloomASample = bloomA.createView()
+    const bloomBSample = bloomB.createView()
+
+    return {
+      bloomA,
+      bloomARender: bloomA.createView('render'),
+      bloomB,
+      bloomBRender: bloomB.createView('render'),
+      bloomHGroup: root.createBindGroup(singleTexLayout, {
+        srcTex: sceneSample
+      }),
+      bloomVGroup: root.createBindGroup(singleTexLayout, {
+        srcTex: bloomASample
+      }),
+      compGroup: root.createBindGroup(compositeLayout, {
+        bloomTex: bloomBSample,
+        sceneTex: sceneSample
+      }),
+      sceneRender: sceneTex.createView('render'),
+      sceneTex
+    }
+  }
+
+  let offscreen: ReturnType<typeof makeOffscreen> | null = useWebGL
+    ? null
+    : makeOffscreen(initPw, initPh)
 
   const cellScaleFn = tgpu.fn([d.vec2f, d.f32, d.f32], d.f32)(
     (cell, time, seed) => {
@@ -771,14 +833,14 @@ export async function mountTypeGpuScene(
           tex0View.$,
           linearSampler.$,
           clampedUv,
-          0
+          d.f32(0)
         )
 
         const sample1 = std.textureSampleLevel(
           tex1View.$,
           linearSampler.$,
           clampedUv,
-          0
+          d.f32(0)
         )
 
         const isHighlight =
@@ -870,7 +932,7 @@ export async function mountTypeGpuScene(
         const crevice =
           0.42 + 0.58 * std.smoothstep(-half * 0.5, half * 0.4, hitPos.y)
 
-        // Subtle dielectric F0=0.04 * envIntensity=0.24 sheen
+        // Subtle dielectric F0=0.04 * envIntensity=0.24 sheen + warm subsurface bevel wrap
         const vDir = d.vec3f(0.0, 0.0, 1.0)
 
         const hDir = std.normalize(
@@ -878,11 +940,9 @@ export async function mountTypeGpuScene(
         )
 
         const broadSpec = std.pow(std.max(0.0, std.dot(nWorld, hDir)), 10.0)
-
-        const fresnel = std.pow(
-          1.0 - std.max(0.0, std.dot(nWorld, vDir)),
-          3.5
-        )
+        const ndotv = std.max(0.0, std.dot(nWorld, vDir))
+        const fresnel = std.pow(1.0 - ndotv, 3.5)
+        const sssWrap = std.pow(1.0 - ndotv, 2.2) * topLobe
 
         linCol = std.mul(std.mul(diffuse, irradiance), crevice)
         linCol = std.add(
@@ -890,6 +950,17 @@ export async function mountTypeGpuScene(
           std.mul(
             d.vec3f(0.025, 0.015, 0.022),
             (broadSpec * 0.7 + fresnel * 0.5) * crevice
+          )
+        )
+        linCol = std.add(
+          linCol,
+          std.mul(
+            std.select(
+              d.vec3f(0.14, 0.012, 0.085),
+              d.vec3f(0.12, 0.09, 0.13),
+              isHighlight
+            ),
+            sssWrap * crevice
           )
         )
 
@@ -924,78 +995,16 @@ export async function mountTypeGpuScene(
 
       linCol = std.add(linCol, poofLight)
 
+      // Subtle corner depth vignette so the highlight cube and cursor spotlight pop
+      const vig = 1.0 - std.smoothstep(0.6, 1.52, std.length(ndc)) * 0.13
+
+      linCol = std.mul(linCol, vig)
+
       // ACESFilmic + sRGB matches Live p50=[206,2,92] & highlight=[227,157,196]
-      const outCol = linearToSrgb(acesFilmic(linCol))
+      let outCol = linearToSrgb(acesFilmic(linCol))
 
-      return d.vec4f(outCol, 1.0)
-    },
-    targets: { format: 'rgba8unorm' },
-    vertex: fullScreenTriangle
-  })
-
-  // --- Pass 2: Fast 8-Tap Bloom + Optional Film Grain -> Canvas ---
-  const postPipeline = root.createRenderPipeline({
-    fragment: ({ uv }) => {
-      'use gpu'
-
-      const base = std.textureSampleLevel(
-        postLayout.$.sceneTex,
-        linearSampler.$,
-        uv,
-        0
-      )
-
-      let color = d.vec3f(base.x, base.y, base.z)
-
-      if (postUniforms.$.bloomEnabled > 0.5) {
-        const px = std.mul(
-          postUniforms.$.texelSize,
-          3.0 + postUniforms.$.bloomRadius * 7.0
-        )
-
-        const thresh = std.max(0.68, postUniforms.$.bloomThreshold)
-        let acc = d.vec3f(0.0, 0.0, 0.0)
-
-        const offsets = [
-          d.vec2f(1.0, 0.0),
-          d.vec2f(-1.0, 0.0),
-          d.vec2f(0.0, 1.0),
-          d.vec2f(0.0, -1.0),
-          d.vec2f(1.4, 1.4),
-          d.vec2f(-1.4, 1.4),
-          d.vec2f(1.4, -1.4),
-          d.vec2f(-1.4, -1.4)
-        ]
-
-        for (let i = 0; i < 8; i++) {
-          const off = offsets[i]
-
-          const sUv = std.clamp(
-            std.add(uv, d.vec2f(off.x * px.x, off.y * px.y)),
-            d.vec2f(0.0, 0.0),
-            d.vec2f(1.0, 1.0)
-          )
-
-          const s = std.textureSampleLevel(
-            postLayout.$.sceneTex,
-            linearSampler.$,
-            sUv,
-            0
-          ).rgb
-
-          const lum = std.dot(s, d.vec3f(0.2126, 0.7152, 0.0722))
-          const bright = std.max(0.0, lum - thresh) / std.max(0.001, lum)
-
-          acc = std.add(acc, std.mul(s, bright))
-        }
-
-        color = std.add(
-          color,
-          std.mul(acc, (postUniforms.$.bloomStrength * 0.45) / 8.0)
-        )
-      }
-
-      if (postUniforms.$.grainEnabled > 0.5) {
+      // Inline film grain for direct single-pass WebGL2 fallback mode
+      if (useWebGL && postUniforms.$.grainEnabled > 0.5) {
         const gUv = std.add(
           std.mul(uv, postUniforms.$.grainSize * 200.0),
           d.vec2f(postUniforms.$.grainTime, postUniforms.$.grainTime * 1.37)
@@ -1003,17 +1012,151 @@ export async function mountTypeGpuScene(
 
         const n = (hash21(gUv) * 2.0 - 1.0) * postUniforms.$.grainIntensity
 
-        color = std.add(color, d.vec3f(n, n, n))
+        outCol = std.clamp(
+          std.add(outCol, d.vec3f(n, n, n)),
+          d.vec3f(0.0, 0.0, 0.0),
+          d.vec3f(1.0, 1.0, 1.0)
+        )
       }
 
-      return d.vec4f(
-        std.clamp(color, d.vec3f(0.0, 0.0, 0.0), d.vec3f(1.0, 1.0, 1.0)),
-        1.0
-      )
+      return d.vec4f(outCol, 1.0)
     },
-    targets: { format: canvasFormat },
-    vertex: fullScreenTriangle
+    targets: { format: useWebGL ? canvasFormat : 'rgba8unorm' },
+    vertex: fullScreenVertex
   })
+
+  // --- WebGPU Quarter-Res Separable Gaussian Bloom + Composite -> Canvas ---
+  const bloomHPipeline = useWebGL
+    ? null
+    : root.createRenderPipeline({
+        fragment: ({ uv }) => {
+          'use gpu'
+
+          const stepX =
+            postUniforms.$.texelSize.x *
+            (1.1 + postUniforms.$.bloomRadius * 1.8)
+
+          const thresh = std.max(0.62, postUniforms.$.bloomThreshold)
+          const weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216]
+          let acc = d.vec3f(0.0, 0.0, 0.0)
+
+          for (let i = -4; i <= 4; i++) {
+            const w = weights[std.abs(i)]
+
+            const sUv = std.clamp(
+              d.vec2f(uv.x + d.f32(i) * stepX, uv.y),
+              d.vec2f(0.0, 0.0),
+              d.vec2f(1.0, 1.0)
+            )
+
+            const s = std.textureSampleLevel(
+              singleTexLayout.$.srcTex,
+              linearSampler.$,
+              sUv,
+              d.f32(0)
+            ).rgb
+
+            const lum = std.dot(s, d.vec3f(0.2126, 0.7152, 0.0722))
+            const bright = std.max(0.0, lum - thresh) / std.max(0.001, lum)
+
+            acc = std.add(acc, std.mul(s, bright * w))
+          }
+
+          return d.vec4f(acc, 1.0)
+        },
+        targets: { format: 'rgba8unorm' },
+        vertex: fullScreenVertex
+      })
+
+  const bloomVPipeline = useWebGL
+    ? null
+    : root.createRenderPipeline({
+        fragment: ({ uv }) => {
+          'use gpu'
+
+          const stepY =
+            postUniforms.$.texelSize.y *
+            (1.1 + postUniforms.$.bloomRadius * 1.8)
+
+          const weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216]
+          let acc = d.vec3f(0.0, 0.0, 0.0)
+
+          for (let i = -4; i <= 4; i++) {
+            const w = weights[std.abs(i)]
+
+            const sUv = std.clamp(
+              d.vec2f(uv.x, uv.y + d.f32(i) * stepY),
+              d.vec2f(0.0, 0.0),
+              d.vec2f(1.0, 1.0)
+            )
+
+            const s = std.textureSampleLevel(
+              singleTexLayout.$.srcTex,
+              linearSampler.$,
+              sUv,
+              d.f32(0)
+            ).rgb
+
+            acc = std.add(acc, std.mul(s, w))
+          }
+
+          return d.vec4f(acc, 1.0)
+        },
+        targets: { format: 'rgba8unorm' },
+        vertex: fullScreenVertex
+      })
+
+  const compositePipeline = useWebGL
+    ? null
+    : root.createRenderPipeline({
+        fragment: ({ uv }) => {
+          'use gpu'
+
+          const base = std.textureSampleLevel(
+            compositeLayout.$.sceneTex,
+            linearSampler.$,
+            uv,
+            d.f32(0)
+          )
+
+          let color = d.vec3f(base.x, base.y, base.z)
+
+          if (postUniforms.$.bloomEnabled > 0.5) {
+            const bloom = std.textureSampleLevel(
+              compositeLayout.$.bloomTex,
+              linearSampler.$,
+              uv,
+              d.f32(0)
+            ).rgb
+
+            color = std.add(
+              color,
+              std.mul(bloom, postUniforms.$.bloomStrength * 1.15)
+            )
+          }
+
+          if (postUniforms.$.grainEnabled > 0.5) {
+            const gUv = std.add(
+              std.mul(uv, postUniforms.$.grainSize * 200.0),
+              d.vec2f(
+                postUniforms.$.grainTime,
+                postUniforms.$.grainTime * 1.37
+              )
+            )
+
+            const n = (hash21(gUv) * 2.0 - 1.0) * postUniforms.$.grainIntensity
+
+            color = std.add(color, d.vec3f(n, n, n))
+          }
+
+          return d.vec4f(
+            std.clamp(color, d.vec3f(0.0, 0.0, 0.0), d.vec3f(1.0, 1.0, 1.0)),
+            1.0
+          )
+        },
+        targets: { format: canvasFormat },
+        vertex: fullScreenVertex
+      })
 
   // Compile actual live WGSL source once for the WGSL code overlay mode.
   let wgslDisplaySource = TYPEGPU_DISPLAY_SOURCE
@@ -1070,7 +1213,7 @@ export async function mountTypeGpuScene(
   const resize = () => {
     widthCss = canvas.clientWidth || window.innerWidth
     heightCss = canvas.clientHeight || window.innerHeight
-    dpr = Math.min(window.devicePixelRatio || 1, 1.5)
+    dpr = Math.min(window.devicePixelRatio || 1, widthCss < 768 ? 1.25 : 1.5)
 
     const pw = Math.max(1, Math.round(widthCss * dpr))
     const ph = Math.max(1, Math.round(heightCss * dpr))
@@ -1078,18 +1221,13 @@ export async function mountTypeGpuScene(
     if (canvas.width !== pw || canvas.height !== ph) {
       canvas.width = pw
       canvas.height = ph
-      sceneTex.destroy()
-      sceneTex = root
-        .createTexture({
-          format: 'rgba8unorm',
-          size: [pw, ph] as const
-        })
-        .$usage('sampled', 'render')
-      sceneSampleView = sceneTex.createView()
-      sceneRenderView = sceneTex.createView('render')
-      postBindGroup = root.createBindGroup(postLayout, {
-        sceneTex: sceneSampleView
-      })
+
+      if (offscreen) {
+        offscreen.sceneTex.destroy()
+        offscreen.bloomA.destroy()
+        offscreen.bloomB.destroy()
+        offscreen = makeOffscreen(pw, ph)
+      }
     }
 
     computeGridMetrics()
@@ -1147,6 +1285,9 @@ export async function mountTypeGpuScene(
       time: elapsed
     })
 
+    const bw = Math.max(1, Math.ceil(canvas.width / 4))
+    const bh = Math.max(1, Math.ceil(canvas.height / 4))
+
     postUniforms.write({
       blendMode: config.blendMode,
       bloomEnabled: config.enableBloom ? 1 : 0,
@@ -1157,27 +1298,65 @@ export async function mountTypeGpuScene(
       grainIntensity: config.intensity,
       grainSize: config.size,
       grainTime,
-      texelSize: d.vec2f(1 / canvas.width, 1 / canvas.height)
+      texelSize: d.vec2f(1 / bw, 1 / bh)
     })
 
-    scenePipeline
-      .withColorAttachment({
-        clearValue: [0, 0, 0, 1],
-        loadOp: 'clear',
-        storeOp: 'store',
-        view: sceneRenderView
-      })
-      .draw(3)
+    if (
+      offscreen &&
+      bloomHPipeline &&
+      bloomVPipeline &&
+      compositePipeline
+    ) {
+      scenePipeline
+        .withColorAttachment({
+          clearValue: [0, 0, 0, 1],
+          loadOp: 'clear',
+          storeOp: 'store',
+          view: offscreen.sceneRender
+        })
+        .draw(3)
 
-    postPipeline
-      .with(postBindGroup)
-      .withColorAttachment({
-        clearValue: [0, 0, 0, 1],
-        loadOp: 'clear',
-        storeOp: 'store',
-        view: context
-      })
-      .draw(3)
+      if (config.enableBloom) {
+        bloomHPipeline
+          .with(offscreen.bloomHGroup)
+          .withColorAttachment({
+            clearValue: [0, 0, 0, 1],
+            loadOp: 'clear',
+            storeOp: 'store',
+            view: offscreen.bloomARender
+          })
+          .draw(3)
+
+        bloomVPipeline
+          .with(offscreen.bloomVGroup)
+          .withColorAttachment({
+            clearValue: [0, 0, 0, 1],
+            loadOp: 'clear',
+            storeOp: 'store',
+            view: offscreen.bloomBRender
+          })
+          .draw(3)
+      }
+
+      compositePipeline
+        .with(offscreen.compGroup)
+        .withColorAttachment({
+          clearValue: [0, 0, 0, 1],
+          loadOp: 'clear',
+          storeOp: 'store',
+          view: context
+        })
+        .draw(3)
+    } else {
+      scenePipeline
+        .withColorAttachment({
+          clearValue: [0, 0, 0, 1],
+          loadOp: 'clear',
+          storeOp: 'store',
+          view: context
+        })
+        .draw(3)
+    }
 
     if (!document.hidden && now - lastCodeTick >= 83) {
       lastCodeTick = now
@@ -1381,7 +1560,13 @@ export async function mountTypeGpuScene(
       destroyed = true
       cancelAnimationFrame(rafId)
       window.removeEventListener('resize', resize)
-      sceneTex.destroy()
+
+      if (offscreen) {
+        offscreen.sceneTex.destroy()
+        offscreen.bloomA.destroy()
+        offscreen.bloomB.destroy()
+      }
+
       tex0.destroy()
       tex1.destroy()
       root.destroy()
