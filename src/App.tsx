@@ -44,7 +44,7 @@ export default function App() {
   })
 
   const sceneControls = useControls({
-    bevel: { label: 'Bevel', max: 0.48, min: 0.02, step: 0.01, value: 0.35 },
+    bevel: { label: 'Bevel', max: 0.72, min: 0.02, step: 0.01, value: 0.46 },
     codeMode: {
       label: 'Code',
       options: { 'Live WGSL': 'wgsl', TypeGPU: 'typegpu' },
@@ -60,8 +60,8 @@ export default function App() {
     {
       bloom: folder({
         bloomRadius: { max: 2, min: 0, step: 0.01, value: 0.95 },
-        bloomStrength: { max: 3, min: 0, step: 0.01, value: 0.35 },
-        bloomThreshold: { max: 1, min: 0, step: 0.01, value: 0.45 },
+        bloomStrength: { max: 3, min: 0, step: 0.01, value: 0.25 },
+        bloomThreshold: { max: 1, min: 0, step: 0.01, value: 0.01 },
         enableBloom: { value: true }
       }),
       grain: folder({
@@ -138,7 +138,7 @@ export default function App() {
           ref={canvasRef}
         />
 
-        <p className="pointer-events-none fixed left-7 top-6 z-20 max-w-[calc(100vw-3.5rem)] text-xs font-medium leading-snug text-white">
+        <p className="pointer-events-none fixed left-[30px] top-[30px] z-20 max-w-[calc(100vw-60px)] text-[12px] font-semibold leading-[1.38] text-white">
           I am a full stack, design engineer; top ~0.05% token user
           <br />
           &amp; have been coding since I was ~12

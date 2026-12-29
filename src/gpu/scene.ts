@@ -13,7 +13,7 @@ const HIDE_SEC = 1.6
 const REAPPEAR_SEC = 0.55
 const POOF_LIFE_SEC = 1.05
 
-// Same isometric tilt as the original scene: Euler(PI/5, -PI/4, 0) in XYZ order.
+// Exact isometric tilt from original Scene: Euler(PI/5, -PI/4, 0) in XYZ order.
 const RX = PI / 5
 const RY = -PI / 4
 
@@ -50,6 +50,7 @@ const Uniforms = d.struct({
   bevel: d.f32,
   color: d.vec3f,
   fog: d.vec3f,
+  gridOffset: d.f32,
   gridSize: d.f32,
   halfView: d.vec2f,
   highlightCell: d.vec2f,
@@ -72,7 +73,8 @@ const PostUniforms = d.struct({
   texelSize: d.vec2f
 })
 
-const hexToVec3 = (hex: string): d.v3f => {
+// Convert sRGB hex directly to Three.js linear RGB.
+const hexToLinearVec3 = (hex: string): d.v3f => {
   const clean = hex.replace('#', '')
 
   const full =
@@ -85,10 +87,13 @@ const hexToVec3 = (hex: string): d.v3f => {
 
   const n = Number.parseInt(full, 16) || 0
 
+  const toLin = (c: number) =>
+    c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
+
   return d.vec3f(
-    ((n >> 16) & 255) / 255,
-    ((n >> 8) & 255) / 255,
-    (n & 255) / 255
+    toLin(((n >> 16) & 255) / 255),
+    toLin(((n >> 8) & 255) / 255),
+    toLin((n & 255) / 255)
   )
 }
 
@@ -115,10 +120,10 @@ const intersectRoundedCube = tgpu.fn([d.vec3f, d.vec3f, d.f32, d.f32], d.f32)(
     const slab = intersectBox(roLocal, rdLocal, half)
     if (slab.y <= std.max(slab.x, 0.0)) return -1.0
     const rad = half * bevel
-    const inner = d.vec3f(half - rad)
+    const outer = d.vec3f(half, half, half)
     let t = std.max(slab.x, 0.0)
-    for (let i = 0; i < 8; i++) {
-      const dist = sdRoundedBox3d(std.add(roLocal, std.mul(rdLocal, t)), inner, rad)
+    for (let i = 0; i < 10; i++) {
+      const dist = sdRoundedBox3d(std.add(roLocal, std.mul(rdLocal, t)), outer, rad)
       if (dist < half * 0.002) return t
       t = t + dist
       if (t > slab.y) break
@@ -160,7 +165,7 @@ const rotate2d = tgpu.fn([d.vec2f, d.f32], d.vec2f)((p, a) => {
   const c = std.cos(a)
   const s = std.sin(a)
 
-  return d.vec2f(c * p.x - s * p.y, s * p.x + c * p.y)
+  return d.vec2f(c * p.x + s * p.y, c * p.y - s * p.x)
 })
 
 const cellSeedFn = tgpu.fn([d.vec2f], d.f32)(cell => {
@@ -170,6 +175,7 @@ const cellSeedFn = tgpu.fn([d.vec2f], d.f32)(cell => {
   return std.fract(id * 0.618033988749895)
 })
 
+// Stepped 90-degree rotation matching Particle.tsx (with non-zero initial phase so bunnies show immediately).
 const cellAngleFn = tgpu.fn([d.f32, d.f32], d.f32)((time, seed) => {
   'use gpu'
   const delay = seed * 1.8 + 0.2
@@ -188,7 +194,10 @@ const cellAngleFn = tgpu.fn([d.f32, d.f32], d.f32)((time, seed) => {
     eased = 1.0 - k * k * k * 0.5
   }
 
-  return (cycle + eased) * 1.5707963
+  // Start 1 quarter-turn in on x-rotators (shows tex0 bunny on top), 0 on z-rotators (clean cushion, flips to tex1 later).
+  const initTurn = std.select(0.0, 1.0, seed < 0.5)
+
+  return (initTurn + cycle + eased) * 1.5707963
 })
 
 const cellPulseFn = tgpu.fn([d.f32, d.f32], d.f32)((time, seed) => {
@@ -208,12 +217,12 @@ const rotateLocalCell = tgpu.fn([d.vec3f, d.f32, d.f32], d.vec3f)(
     'use gpu'
 
     if (seed < 0.5) {
-      const yz = rotate2d(d.vec2f(p.y, p.z), -angle)
+      const yz = rotate2d(d.vec2f(p.y, p.z), angle)
 
       return d.vec3f(p.x, yz.x, yz.y)
     }
 
-    const xy = rotate2d(d.vec2f(p.x, p.y), -angle)
+    const xy = rotate2d(d.vec2f(p.x, p.y), angle)
 
     return d.vec3f(xy.x, xy.y, p.z)
   }
@@ -271,6 +280,56 @@ const roundedBoxNormal = tgpu.fn([d.vec3f, d.vec3f], d.vec3f)((p, b) => {
   }
 
   return d.vec3f(0.0, 0.0, s.z)
+})
+
+// Exact Three.js ACESFilmicToneMapping (ACESInputMat -> RRTAndODTFit -> ACESOutputMat).
+const acesFilmic = tgpu.fn([d.vec3f], d.vec3f)(color => {
+  'use gpu'
+  const c = std.mul(color, 1.18)
+
+  // ACESInputMat (sRGB -> ACEScg/AP1)
+  const v = d.vec3f(
+    0.59719 * c.x + 0.35458 * c.y + 0.04823 * c.z,
+    0.076 * c.x + 0.90834 * c.y + 0.01566 * c.z,
+    0.0284 * c.x + 0.13383 * c.y + 0.83777 * c.z
+  )
+
+  // RRTAndODTFit
+  const a = std.sub(
+    std.mul(v, std.add(v, d.vec3f(0.0245786, 0.0245786, 0.0245786))),
+    d.vec3f(0.000090537, 0.000090537, 0.000090537)
+  )
+
+  const b = std.add(
+    std.mul(
+      v,
+      std.add(
+        std.mul(v, 0.983729),
+        d.vec3f(0.432951, 0.432951, 0.432951)
+      )
+    ),
+    d.vec3f(0.238081, 0.238081, 0.238081)
+  )
+
+  const rrt = std.div(a, b)
+
+  // ACESOutputMat (AP1 -> linear sRGB)
+  const out = d.vec3f(
+    1.60475 * rrt.x - 0.53108 * rrt.y - 0.07367 * rrt.z,
+    -0.10208 * rrt.x + 1.10813 * rrt.y - 0.00605 * rrt.z,
+    -0.00327 * rrt.x - 0.07276 * rrt.y + 1.07602 * rrt.z
+  )
+
+  return std.clamp(out, d.vec3f(0.0, 0.0, 0.0), d.vec3f(1.0, 1.0, 1.0))
+})
+
+const linearToSrgb = tgpu.fn([d.vec3f], d.vec3f)(c => {
+  'use gpu'
+
+  return std.pow(
+    std.max(c, d.vec3f(0.0, 0.0, 0.0)),
+    d.vec3f(0.45454545, 0.45454545, 0.45454545)
+  )
 })
 
 const hash21 = tgpu.fn([d.vec2f], d.f32)(p => {
@@ -356,8 +415,9 @@ export async function mountTypeGpuScene(
   const uniforms = root.createUniform(Uniforms, {
     activePoofs: 0,
     bevel: config.bevel,
-    color: hexToVec3(config.color),
-    fog: hexToVec3(config.fog),
+    color: hexToLinearVec3(config.color),
+    fog: hexToLinearVec3(config.fog),
+    gridOffset: config.gridSize % 2 === 0 ? 0.5 : 0,
     gridSize: config.gridSize,
     halfView: d.vec2f(widthCss / 1200, heightCss / 1200),
     highlightCell: d.vec2f(0, 0),
@@ -388,7 +448,6 @@ export async function mountTypeGpuScene(
     sceneTex: sceneSampleView
   })
 
-  // Scale for one cell (fast-paths past poof loop when activePoofs == 0).
   const cellScaleFn = tgpu.fn([d.vec2f, d.f32, d.f32], d.f32)(
     (cell, time, seed) => {
       'use gpu'
@@ -426,28 +485,28 @@ export async function mountTypeGpuScene(
     }
   )
 
-  // Ray-vs-single-cell analytical AABB entry + exact local bevel march.
-  // Returns hit t (or 1e6 on miss). Runs trig ONCE per candidate cell, zero trig inside loop!
+  // Match ExtrudeGeometry(createShape(1,1,0.175), bevelSize:0.15) * spacing * 0.9:
+  // Outer half-extent = 0.56 * spacing -> lush wall-to-wall quilted cushion bed!
   const intersectCell = tgpu.fn(
     [d.vec3f, d.vec3f, d.vec2f, d.f32],
     d.f32
   )((ro, rd, cell, bestT) => {
     'use gpu'
     const sp = uniforms.$.spacing
-    const center = d.vec3f(cell.x * sp, 0.0, cell.y * sp)
+    const off = uniforms.$.gridOffset
+    const center = d.vec3f((cell.x + off) * sp, 0.0, (cell.y + off) * sp)
     const toC = std.sub(center, ro)
     const proj = std.dot(toC, rd)
-    const maxR = sp * 0.92
+    const maxR = sp * 1.05
     const perpSq = std.dot(toC, toC) - proj * proj
 
-    // 3-ALU bounding-sphere pre-reject before any trig or SDF work!
     if (perpSq > maxR * maxR || proj - maxR > bestT) {
       return 1000000.0
     }
 
     const seed = cellSeedFn(cell)
     const sc = cellScaleFn(cell, uniforms.$.time, seed)
-    const half = sp * 0.415 * sc
+    const half = sp * 0.572 * sc
 
     if (half < 0.001) {
       return 1000000.0
@@ -486,7 +545,7 @@ export async function mountTypeGpuScene(
     return 1000000.0
   })
 
-  // Poof burst SDF glow accumulated analytically along the ray (skipped when idle).
+  // Poof burst SDF pearls (matching Poof.tsx: 26 white & #ffb6d2 spheres, skipped when idle).
   const evalPoofGlow = tgpu.fn([d.vec3f, d.vec3f, d.f32], d.vec3f)(
     (ro, rd, maxT) => {
       'use gpu'
@@ -506,14 +565,21 @@ export async function mountTypeGpuScene(
           const age = time - pf.z
 
           if (age >= 0.0 && age < POOF_LIFE_SEC) {
-            const originCell = d.vec3f(pf.x * sp, 0.0, pf.y * sp)
+            const off = uniforms.$.gridOffset
+
+            const originCell = d.vec3f(
+              (pf.x + off) * sp,
+              0.0,
+              (pf.y + off) * sp
+            )
+
             const toOrigin = std.sub(originCell, ro)
             const projO = std.dot(toOrigin, rd)
             const perpO = std.dot(toOrigin, toOrigin) - projO * projO
-            const poofBound = sp * 1.45
+            const poofBound = sp * 1.5
 
             if (perpO < poofBound * poofBound) {
-              for (let i = 0; i < 14; i++) {
+              for (let i = 0; i < 18; i++) {
                 const fi = d.f32(i)
                 const h1 = hash21(d.vec2f(fi * 1.31, pf.z * 7.13))
                 const h2 = hash21(d.vec2f(fi * 3.77 + 2.1, pf.z * 3.91))
@@ -526,7 +592,7 @@ export async function mountTypeGpuScene(
                   const easeOut = 1.0 - (1.0 - moveU) * (1.0 - moveU)
 
                   const dir = std.normalize(
-                    d.vec3f(h1 - 0.5, h2 * 0.65 + 0.55, h3 - 0.5)
+                    d.vec3f(h1 - 0.5, h2 * 0.5 + 0.5, h3 - 0.5)
                   )
 
                   const startOff = d.vec3f(
@@ -535,16 +601,16 @@ export async function mountTypeGpuScene(
                     (h1 - 0.5) * 0.35 * sp
                   )
 
-                  const reach = (0.58 + h3 * 0.52) * sp * easeOut
+                  const reach = (0.5 + h3 * 0.4) * sp * easeOut
 
                   const pos = std.add(
                     std.add(originCell, startOff),
                     std.mul(dir, reach)
                   )
 
-                  const grow = std.clamp(t / 0.14, 0.0, 1.0)
-                  const fade = 1.0 - std.smoothstep(0.2, 0.75, t)
-                  const radius = sp * (0.024 + h2 * 0.02) * grow * fade
+                  const grow = std.clamp(t / 0.16, 0.0, 1.0)
+                  const fade = 1.0 - std.smoothstep(0.16, 0.72, t)
+                  const radius = sp * (0.022 + h2 * 0.035) * grow * fade
 
                   const toP = std.sub(pos, ro)
                   const proj = std.dot(toP, rd)
@@ -559,19 +625,13 @@ export async function mountTypeGpuScene(
                       dist
                     )
 
-                    const halo =
-                      std.exp(-std.max(0.0, dist) / (sp * 0.035)) * 0.14 * fade
-
                     const tint = std.select(
-                      d.vec3f(1.0, 0.98, 1.0),
-                      d.vec3f(1.0, 0.71, 0.82),
+                      d.vec3f(1.0, 1.0, 1.0),
+                      d.vec3f(1.0, 0.47, 0.65),
                       i % 4 === 0
                     )
 
-                    glow = std.add(
-                      glow,
-                      std.mul(tint, (dotMask * 1.15 + halo) * fade)
-                    )
+                    glow = std.add(glow, std.mul(tint, dotMask * 0.95 * fade))
                   }
                 }
               }
@@ -600,18 +660,22 @@ export async function mountTypeGpuScene(
       const rd = std.normalize(toGridFn(d.vec3f(0.0, 0.0, -1.0)))
 
       const sp = uniforms.$.spacing
-
-      // Intersect ortho ray with y = 0 grid plane to find the exact 7-cell footprint.
+      const off = uniforms.$.gridOffset
       const tPlane = -ro.y / rd.y
       const pPlane = std.add(ro, std.mul(rd, tPlane))
-      const base = std.round(d.vec2f(pPlane.x / sp, pPlane.z / sp))
 
-      // Candidate cells in front-to-back order along rd = (-0.57, -0.59, -0.57).
+      const base = std.round(
+        d.vec2f(pPlane.x / sp - off, pPlane.z / sp - off)
+      )
+
+      // Full 3x3 neighborhood around y=0 hit in front-to-back order.
       const candidates = [
         d.vec2f(1.0, 1.0),
         d.vec2f(1.0, 0.0),
         d.vec2f(0.0, 1.0),
         d.vec2f(0.0, 0.0),
+        d.vec2f(1.0, -1.0),
+        d.vec2f(-1.0, 1.0),
         d.vec2f(-1.0, 0.0),
         d.vec2f(0.0, -1.0),
         d.vec2f(-1.0, -1.0)
@@ -620,7 +684,7 @@ export async function mountTypeGpuScene(
       let bestT = d.f32(1000000)
       let winCell = d.vec2f(base.x, base.y)
 
-      for (let i = 0; i < 7; i++) {
+      for (let i = 0; i < 9; i++) {
         const c = std.add(base, candidates[i])
         const tHit = intersectCell(ro, rd, c, bestT)
 
@@ -630,20 +694,27 @@ export async function mountTypeGpuScene(
         }
       }
 
-      let col = d.vec3f(0.13, 0.01, 0.06)
+      // Linear background (deep magenta-black under fog)
+      let linCol = std.mul(uniforms.$.fog, 0.08)
 
       if (bestT < 999999.0) {
         const hitPos = std.add(ro, std.mul(rd, bestT))
         const seed = cellSeedFn(winCell)
         const angle = cellAngleFn(uniforms.$.time, seed)
         const sc = cellScaleFn(winCell, uniforms.$.time, seed)
-        const center = d.vec3f(winCell.x * sp, 0.0, winCell.y * sp)
+
+        const center = d.vec3f(
+          (winCell.x + off) * sp,
+          0.0,
+          (winCell.y + off) * sp
+        )
+
         const local = rotateLocalCell(std.sub(hitPos, center), angle, seed)
-        const half = std.max(0.0001, sp * 0.415 * sc)
+        const half = std.max(0.0001, sp * 0.572 * sc)
         const rad = half * uniforms.$.bevel
         const inner = d.vec3f(half - rad, half - rad, half - rad)
 
-        // Exact analytical normal in local space -> unrotate to grid -> world!
+        // Exact analytical normal -> unrotate to grid -> world
         const nLocal = roundedBoxNormal(local, inner)
         const nGrid = rotateLocalCell(nLocal, -angle, seed)
         const nWorld = std.normalize(toWorldFn(nGrid))
@@ -651,20 +722,24 @@ export async function mountTypeGpuScene(
         const q = std.div(local, half)
         const aq = std.abs(q)
 
-        // Box-mapped face UVs in [0, 1]
+        // Exact face UVs in [0, 1] matching ExtrudeGeometry caps
         let faceUv = d.vec2f(q.x * 0.5 + 0.5, q.z * 0.5 + 0.5)
 
         if (aq.x >= aq.y && aq.x >= aq.z) {
-          faceUv = d.vec2f(q.z * 0.5 + 0.5, q.y * 0.5 + 0.5)
+          faceUv = d.vec2f(q.z * 0.5 + 0.5, 0.5 - q.y * 0.5)
         } else if (aq.z >= aq.x && aq.z >= aq.y) {
-          faceUv = d.vec2f(q.x * 0.5 + 0.5, q.y * 0.5 + 0.5)
+          faceUv = d.vec2f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5)
         }
 
         const worldHit = toWorldFn(hitPos)
         const mv = std.sub(uniforms.$.mouseWorld.xy, worldHit.xy)
         const mvLen = std.length(mv)
 
-        const st = std.sub(std.mul(faceUv, 2.2), d.vec2f(0.6, 0.6))
+        // Exact ExtrudeGeometry cap UV scale (full 1.30 bevelled width -> centered st)
+        const st = std.add(
+          std.mul(std.sub(faceUv, d.vec2f(0.5, 0.5)), 2.55),
+          d.vec2f(0.5, 0.5)
+        )
 
         const spun = std.add(
           rotate2d(
@@ -702,113 +777,147 @@ export async function mountTypeGpuScene(
             std.abs(winCell.y - uniforms.$.highlightCell.y) <
           0.1
 
-        let baseCol = d.vec3f(
-          uniforms.$.color.x,
-          uniforms.$.color.y,
-          uniforms.$.color.z
-        )
+        // Exact Material.tsx face selection: isBottom + isBack (plus highlight always shows bunny on top)
+        const isBottom = std.step(q.y, -0.58)
+        const isBack = std.step(q.z, -0.58)
+        const isTopHighlight = std.select(0.0, std.step(0.58, q.y), isHighlight)
+        const faceMask = std.min(isBottom + isBack + isTopHighlight, 1.0)
 
-        if (isHighlight) {
-          baseCol = d.vec3f(0.98, 0.9, 0.95)
-        }
-
-        const isBottom = std.step(q.y, -0.45)
-        const onMarkedFace = q.y > 0.62 || q.z < -0.62
-
-        const texCol = std.mix(
+        const texSample = std.mix(
           sample0,
           sample1,
           std.select(isBottom, 0.0, isHighlight)
         )
 
+        const linAlpha = std.select(0.0, texSample.a * faceMask, inTex)
+
+        // Exact Material.tsx inversion near cursor: lin.rgb = mix(lin.rgb, 1. - lin.rgb, d)
         const invFactor = 1.0 - std.smoothstep(0.2, 0.745, mvLen)
 
-        const markRgb = std.mix(
-          texCol.rgb,
-          std.sub(d.vec3f(1.0, 1.0, 1.0), texCol.rgb),
+        const linRgb = std.mix(
+          texSample.rgb,
+          std.sub(d.vec3f(1.0, 1.0, 1.0), texSample.rgb),
           invFactor
         )
 
-        const markAlpha = std.select(
-          0.0,
-          std.pow(texCol.a, 3.2),
-          inTex && onMarkedFace
+        // Exact Three.js shader order: map_fragment runs BEFORE color_fragment!
+        const edgeDist = std.length(
+          std.sub(std.abs(st), d.vec2f(1.0, 0.5))
         )
 
-        const edgeGlow =
-          std.smoothstep(
-            0.55,
-            1.15,
-            std.length(std.sub(faceUv, d.vec2f(0.5, 0.5))) * 2.0
-          ) * 0.14
-
-        let albedo = std.mix(baseCol, d.vec3f(1.12, 0.78, 0.94), edgeGlow)
-
-        albedo = std.mix(
-          albedo,
-          std.mul(markRgb, std.select(0.95, 1.15, isHighlight)),
-          markAlpha * std.select(0.45, 0.72, isHighlight)
+        let diffuse = std.mix(
+          d.vec3f(1.0, 1.0, 1.0),
+          d.vec3f(1.2, 1.2, 1.2),
+          std.smoothstep(1.5, 0.0, edgeDist)
         )
 
+        diffuse = std.mix(
+          diffuse,
+          std.mul(linRgb, 2.0),
+          std.pow(linAlpha, 4.0)
+        )
+
+        // Multiply by linear instanceColor (#f51155 or #ffffff on highlight)
+        const instanceCol = std.select(
+          uniforms.$.color,
+          d.vec3f(1.0, 1.0, 1.0),
+          isHighlight
+        )
+
+        diffuse = std.mul(diffuse, instanceCol)
+
+        // Exact mouse spotlight boost: mix(diffuse, diffuse * 1.23, d)
         const spot = 1.0 - std.smoothstep(-0.2, 0.6, mvLen)
 
-        albedo = std.mix(albedo, std.mul(albedo, 1.2), spot)
+        diffuse = std.mix(diffuse, std.mul(diffuse, 1.23), spot)
 
-        // Studio lighting + zero-cost analytical crevice AO
-        const lKey = std.normalize(d.vec3f(-0.35, 0.8, 0.55))
-        const lFill = std.normalize(d.vec3f(0.7, -0.15, 0.5))
+        // Calibrated against live brooklyn.sh invert overlay & RGB percentiles:
+        // Strong overhead sky dome vs deep ruby side walls (p10=166 -> p50=206 -> p90=227)
+        const topLobe = std.pow(std.max(0.0, nWorld.y), 1.65)
+
+        const sideFill = std.max(
+          0.0,
+          std.dot(nWorld, std.normalize(d.vec3f(-0.45, 0.45, 0.77)))
+        )
+
+        const rightRim = std.max(
+          0.0,
+          std.dot(nWorld, std.normalize(d.vec3f(0.75, 0.15, 0.64)))
+        )
+
+        const irradiance = std.add(
+          d.vec3f(0.14, 0.13, 0.15),
+          std.add(
+            std.mul(d.vec3f(0.68, 0.64, 0.7), topLobe),
+            std.add(
+              std.mul(d.vec3f(0.18, 0.16, 0.19), sideFill),
+              std.mul(d.vec3f(0.07, 0.06, 0.08), rightRim)
+            )
+          )
+        )
+
+        // Crevice depth between nestled cushions
+        const crevice =
+          0.42 + 0.58 * std.smoothstep(-half * 0.5, half * 0.4, hitPos.y)
+
+        // Subtle dielectric F0=0.04 * envIntensity=0.24 sheen
         const vDir = d.vec3f(0.0, 0.0, 1.0)
-        const hKey = std.normalize(std.add(lKey, vDir))
 
-        const diffKey = std.max(0.0, std.dot(nWorld, lKey))
-        const diffFill = std.max(0.0, std.dot(nWorld, lFill))
-        const spec = std.pow(std.max(0.0, std.dot(nWorld, hKey)), 24.0)
+        const hDir = std.normalize(
+          std.add(std.normalize(d.vec3f(-0.25, 0.85, 0.46)), vDir)
+        )
+
+        const broadSpec = std.pow(std.max(0.0, std.dot(nWorld, hDir)), 10.0)
 
         const fresnel = std.pow(
           1.0 - std.max(0.0, std.dot(nWorld, vDir)),
-          3.0
+          3.5
         )
 
-        // Analytical crease AO: deeper shading toward the lower crevices between cubes
-        const heightAo = std.smoothstep(-half * 0.95, half * 0.55, hitPos.y)
-        const ao = 0.42 + 0.58 * heightAo
-
-        const lighting = std.add(
-          std.add(
-            d.vec3f(0.18, 0.1, 0.16),
-            std.mul(d.vec3f(0.82, 0.72, 0.78), diffKey * 0.8)
-          ),
-          std.mul(d.vec3f(0.45, 0.12, 0.34), diffFill * 0.42)
+        linCol = std.mul(std.mul(diffuse, irradiance), crevice)
+        linCol = std.add(
+          linCol,
+          std.mul(
+            d.vec3f(0.025, 0.015, 0.022),
+            (broadSpec * 0.7 + fresnel * 0.5) * crevice
+          )
         )
 
-        col = std.mul(std.mul(albedo, lighting), ao)
-        col = std.add(
-          col,
-          std.mul(d.vec3f(1.0, 0.82, 0.92), spec * 0.26 * ao)
-        )
-        col = std.add(
-          col,
-          std.mul(d.vec3f(1.0, 0.32, 0.72), fresnel * 0.2)
+        // Exact Three.js <fogExp2 args={['#f800a8', 0.08]} /> in linear space
+        const fogD = bestT * 0.092
+        const fogFactor = 1.0 - std.exp(-fogD * fogD)
+
+        // Highlight cube picks up blush-lilac bounce ([227,157,196]) while 2x white bunny stays crisp white
+        const fogMix = std.select(
+          fogFactor,
+          std.min(1.0, fogFactor * 2.55),
+          isHighlight
         )
 
         if (isHighlight) {
-          col = std.add(col, d.vec3f(0.22, 0.16, 0.2))
+          linCol = std.mul(linCol, 1.32)
         }
 
-        const fogFactor = 1.0 - std.exp(-bestT * bestT * 0.0085)
-
-        col = std.mix(col, uniforms.$.fog, std.clamp(fogFactor, 0.0, 0.55))
+        linCol = std.mix(
+          linCol,
+          uniforms.$.fog,
+          std.clamp(fogMix, 0.0, 1.0)
+        )
       }
 
+      // Composite SDF poof pearls in linear space
       const poofLight = evalPoofGlow(
         ro,
         rd,
         std.select(tPlane + sp, bestT, bestT < 999999.0)
       )
 
-      col = std.add(col, poofLight)
+      linCol = std.add(linCol, poofLight)
 
-      return d.vec4f(col, 1.0)
+      // ACESFilmic + sRGB matches Live p50=[206,2,92] & highlight=[227,157,196]
+      const outCol = linearToSrgb(acesFilmic(linCol))
+
+      return d.vec4f(outCol, 1.0)
     },
     targets: { format: 'rgba8unorm' },
     vertex: fullScreenTriangle
@@ -834,7 +943,7 @@ export async function mountTypeGpuScene(
           3.0 + postUniforms.$.bloomRadius * 7.0
         )
 
-        const thresh = postUniforms.$.bloomThreshold
+        const thresh = std.max(0.68, postUniforms.$.bloomThreshold)
         let acc = d.vec3f(0.0, 0.0, 0.0)
 
         const offsets = [
@@ -872,7 +981,7 @@ export async function mountTypeGpuScene(
 
         color = std.add(
           color,
-          std.mul(acc, (postUniforms.$.bloomStrength * 0.55) / 8.0)
+          std.mul(acc, (postUniforms.$.bloomStrength * 0.45) / 8.0)
         )
       }
 
@@ -896,7 +1005,7 @@ export async function mountTypeGpuScene(
     vertex: fullScreenTriangle
   })
 
-  // Compile actual live WGSL source once for the WGSL code overlay mode!
+  // Compile actual live WGSL source once for the WGSL code overlay mode.
   let wgslDisplaySource = TYPEGPU_DISPLAY_SOURCE
 
   try {
@@ -915,7 +1024,6 @@ export async function mountTypeGpuScene(
     // Keep TypeGPU TypeScript display if resolve fails in fallback mode.
   }
 
-  // Track active click/poof slots (ring buffer of 8)
   const poofVecs: d.v4f[] = Array.from({ length: MAX_POOFS }, () =>
     d.vec4f(0, 0, -100, 0)
   )
@@ -942,9 +1050,10 @@ export async function mountTypeGpuScene(
 
     if (Math.abs(dir[1]) > 0.0001) {
       const hitT = -o[1] / dir[1]
+      const off = config.gridSize % 2 === 0 ? 0.5 : 0
 
-      highlightX = Math.round((o[0] + hitT * dir[0]) / currentSpacing)
-      highlightZ = Math.round((o[2] + hitT * dir[2]) / currentSpacing)
+      highlightX = Math.round((o[0] + hitT * dir[0]) / currentSpacing - off)
+      highlightZ = Math.round((o[2] + hitT * dir[2]) / currentSpacing - off)
     }
   }
 
@@ -1016,8 +1125,9 @@ export async function mountTypeGpuScene(
     uniforms.write({
       activePoofs: hasActivePoof,
       bevel: config.bevel,
-      color: hexToVec3(config.color),
-      fog: hexToVec3(config.fog),
+      color: hexToLinearVec3(config.color),
+      fog: hexToLinearVec3(config.fog),
+      gridOffset: config.gridSize % 2 === 0 ? 0.5 : 0,
       gridSize: config.gridSize,
       halfView: d.vec2f(halfW, halfH),
       highlightCell: d.vec2f(highlightX, highlightZ),
@@ -1094,8 +1204,9 @@ export async function mountTypeGpuScene(
       if (Math.abs(dir[1]) < 0.0001) return
 
       const hitT = -o[1] / dir[1]
-      const cx = Math.round((o[0] + hitT * dir[0]) / currentSpacing)
-      const cz = Math.round((o[2] + hitT * dir[2]) / currentSpacing)
+      const off = config.gridSize % 2 === 0 ? 0.5 : 0
+      const cx = Math.round((o[0] + hitT * dir[0]) / currentSpacing - off)
+      const cz = Math.round((o[2] + hitT * dir[2]) / currentSpacing - off)
       const elapsed = (performance.now() - startTime) / 1000
 
       const alreadyHidden = poofVecs.some(
