@@ -1208,28 +1208,173 @@ export async function mountTypeGpuScene(
       const halfW = widthCss / 1200
       const halfH = heightCss / 1200
 
-      const o = worldToGrid(nx * halfW, ny * halfH, 5)
-      const dir = worldToGrid(0, 0, -1)
+      const ro = worldToGrid(nx * halfW, ny * halfH, 5)
+      const rawDir = worldToGrid(0, 0, -1)
+      const dirLen = Math.hypot(rawDir[0], rawDir[1], rawDir[2]) || 1
 
-      if (Math.abs(dir[1]) < 0.0001) return
+      const rd: [number, number, number] = [
+        rawDir[0] / dirLen,
+        rawDir[1] / dirLen,
+        rawDir[2] / dirLen
+      ]
 
-      const hitT = -o[1] / dir[1]
+      if (Math.abs(rd[1]) < 0.0001) return
+
+      const sp = currentSpacing
       const off = config.gridSize % 2 === 0 ? 0.5 : 0
-      const cx = Math.round((o[0] + hitT * dir[0]) / currentSpacing - off)
-      const cz = Math.round((o[2] + hitT * dir[2]) / currentSpacing - off)
+      const tPlane = -ro[1] / rd[1]
+      const baseX = Math.round((ro[0] + tPlane * rd[0]) / sp - off)
+      const baseZ = Math.round((ro[2] + tPlane * rd[2]) / sp - off)
       const elapsed = (performance.now() - startTime) / 1000
 
-      const alreadyHidden = poofVecs.some(
-        p =>
-          p.w > 0.5 &&
-          p.x === cx &&
-          p.y === cz &&
-          elapsed - p.z < HIDE_SEC
-      )
+      const candidates: [number, number][] = [
+        [2, 2],
+        [2, 1],
+        [1, 2],
+        [1, 1],
+        [1, 0],
+        [0, 1],
+        [0, 0],
+        [1, -1],
+        [-1, 1],
+        [-1, 0],
+        [0, -1],
+        [-1, -1]
+      ]
 
-      if (alreadyHidden) return
+      const rotLocal = (
+        x: number,
+        y: number,
+        z: number,
+        angle: number,
+        seed: number
+      ): [number, number, number] => {
+        const c = Math.cos(angle)
+        const s = Math.sin(angle)
 
-      poofVecs[poofCursor] = d.vec4f(cx, cz, elapsed, 1)
+        if (seed < 0.5) {
+          return [x, c * y + s * z, c * z - s * y]
+        }
+
+        return [c * x + s * y, c * y - s * x, z]
+      }
+
+      const sdRoundedBox = (
+        px: number,
+        py: number,
+        pz: number,
+        half: number,
+        rad: number
+      ) => {
+        const dx = Math.abs(px) - half + rad
+        const dy = Math.abs(py) - half + rad
+        const dz = Math.abs(pz) - half + rad
+        const mx = Math.max(dx, 0)
+        const my = Math.max(dy, 0)
+        const mz = Math.max(dz, 0)
+
+        return (
+          Math.hypot(mx, my, mz) + Math.min(Math.max(dx, dy, dz), 0) - rad
+        )
+      }
+
+      let bestT = 1e6
+      let hitCx = 0
+      let hitCz = 0
+      let didHit = false
+
+      for (const [ox, oz] of candidates) {
+        const cx = baseX + ox
+        const cz = baseZ + oz
+
+        // Skip cubes currently popped/hidden so clicks pass through to cubes behind them.
+        const isHidden = poofVecs.some(
+          p =>
+            p.w > 0.5 &&
+            p.x === cx &&
+            p.y === cz &&
+            elapsed - p.z < HIDE_SEC
+        )
+
+        if (isHidden) continue
+
+        const id = Math.abs(cx * 17 + cz * 31 + cx * cz * 0.37)
+        const seed = (id * 0.618033988749895) % 1
+        const delay = seed * 1.8 + 0.2
+        const dur = Math.PI / 2 + seed * Math.PI
+        const period = dur + 2 + seed
+        const tt = Math.max(0, elapsed - delay)
+        const cycle = Math.floor(tt / period)
+        const u = Math.min(1, Math.max(0, (tt - cycle * period) / dur))
+        const eased = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2
+        const angle = (cycle + eased) * (Math.PI / 2)
+
+        const localT = tt - cycle * period
+        const wave = Math.sin(Math.min(1, Math.max(0, localT / 4)) * Math.PI)
+        const sc = 1 + wave * (seed * 0.045 - 0.045)
+        const half = sp * 0.572 * sc
+        const rad = half * config.bevel
+
+        const centerX = (cx + off) * sp
+        const centerZ = (cz + off) * sp
+        const roL = rotLocal(ro[0] - centerX, ro[1], ro[2] - centerZ, angle, seed)
+        const rdL = rotLocal(rd[0], rd[1], rd[2], angle, seed)
+
+        const invX = 1 / (Math.abs(rdL[0]) < 1e-5 ? 1e-5 : rdL[0])
+        const invY = 1 / (Math.abs(rdL[1]) < 1e-5 ? 1e-5 : rdL[1])
+        const invZ = 1 / (Math.abs(rdL[2]) < 1e-5 ? 1e-5 : rdL[2])
+        const t0x = (-half - roL[0]) * invX
+        const t1x = (half - roL[0]) * invX
+        const t0y = (-half - roL[1]) * invY
+        const t1y = (half - roL[1]) * invY
+        const t0z = (-half - roL[2]) * invZ
+        const t1z = (half - roL[2]) * invZ
+
+        const tNear = Math.max(
+          Math.min(t0x, t1x),
+          Math.min(t0y, t1y),
+          Math.min(t0z, t1z)
+        )
+
+        const tFar = Math.min(
+          Math.max(t0x, t1x),
+          Math.max(t0y, t1y),
+          Math.max(t0z, t1z)
+        )
+
+        if (tFar <= Math.max(tNear, 0) || tNear > bestT) continue
+
+        let t = Math.max(tNear, 0)
+        const tEnd = Math.min(tFar, bestT)
+        const eps = half * 0.002
+
+        for (let i = 0; i < 24; i++) {
+          const dist = sdRoundedBox(
+            roL[0] + rdL[0] * t,
+            roL[1] + rdL[1] * t,
+            roL[2] + rdL[2] * t,
+            half,
+            rad
+          )
+
+          if (dist < eps) {
+            bestT = t
+            hitCx = cx
+            hitCz = cz
+            didHit = true
+
+            break
+          }
+
+          t += dist
+
+          if (t > tEnd) break
+        }
+      }
+
+      if (!didHit) return
+
+      poofVecs[poofCursor] = d.vec4f(hitCx, hitCz, elapsed, 1)
       poofCursor = (poofCursor + 1) % MAX_POOFS
     },
     destroy() {

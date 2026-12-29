@@ -140,12 +140,13 @@ export default function App() {
 
   return (
     <>
-      <div className="fixed inset-0 bg-black">
-        <canvas
-          className="fixed inset-0 h-full w-full"
-          onClick={e => handleRef.current?.clickAt(e.clientX, e.clientY)}
-          ref={canvasRef}
-        />
+      <div
+        className="fixed inset-0 bg-black"
+        onClick={e => {
+          if (window.getSelection()?.toString()) return
+          handleRef.current?.clickAt(e.clientX, e.clientY)
+        }}>
+        <canvas className="fixed inset-0 h-full w-full" ref={canvasRef} />
 
         <p className="pointer-events-none fixed left-[30px] top-[30px] z-20 max-w-[calc(100vw-60px)] text-[12px] font-semibold leading-[1.38] text-white">
           I am a full stack, design engineer; top ~0.05% token user
