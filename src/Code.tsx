@@ -1,5 +1,4 @@
 import { useStore } from '@nanostores/react'
-import { useControls } from 'leva'
 import { useMemo, useRef, type PointerEvent as ReactPointerEvent } from 'react'
 
 import {
@@ -70,7 +69,7 @@ function ScrubNumber({
   return (
     <span
       className="
-        cursor-ew-resize select-none text-white
+        pointer-events-auto cursor-ew-resize select-none text-white
         underline decoration-white/45 decoration-dotted underline-offset-2
         transition-colors hover:decoration-white
       "
@@ -92,20 +91,10 @@ function ScrubNumber({
   )
 }
 
-export default function Code() {
+export default function Code({ opacity }: { opacity: number }) {
   const { template, vals } = useStore($output)
   const xrayActive = useStore($xray)
   const flashTimer = useRef<number | null>(null)
-
-  const { fillOpacity } = useControls({
-    fillOpacity: {
-      label: 'Code Opacity',
-      max: 1,
-      min: 0,
-      step: 0.01,
-      value: 0.57
-    }
-  })
 
   const parts = useMemo(() => template.split(/\{(\w+)\}/g), [template])
 
@@ -131,14 +120,13 @@ export default function Code() {
   return (
     <pre
       className="
-        pointer-events-auto fixed bottom-16 left-[30px] top-[86px] z-10 m-0
-        max-w-[55vw] overflow-x-hidden overflow-y-auto
-        touch-pan-y select-text whitespace-pre
-        font-mono text-[11px] leading-[1.45] tracking-tight
+        pointer-events-none fixed bottom-16 left-[30px] top-[92px] z-10 m-0
+        max-w-[55vw] overflow-hidden select-none whitespace-pre
+        font-mono text-[11px] leading-[1.5] tracking-[-0.01em]
       "
       style={{
         WebkitMaskImage: mask,
-        color: `rgba(255, 255, 255, ${fillOpacity})`,
+        color: `rgba(255, 255, 255, ${opacity})`,
         maskImage: mask
       }}>
       {parts.map((part, i) => {
@@ -158,7 +146,7 @@ export default function Code() {
           return (
             <button
               className="
-                cursor-pointer border-0 bg-transparent p-0 font-mono text-[11px]
+                pointer-events-auto cursor-pointer border-0 bg-transparent p-0 font-mono text-[11px]
                 text-white underline decoration-white/45 decoration-dotted
                 underline-offset-2 transition-colors hover:decoration-white
               "

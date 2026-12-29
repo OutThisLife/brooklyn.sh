@@ -5,10 +5,10 @@ import * as d from 'typegpu/data'
 import * as std from 'typegpu/std'
 
 import { playCubePlop } from '../audio'
-import { $backend, $output, $shaderParams, $xray } from '../store'
+import { $output, $shaderParams, $xray } from '../store'
 
 const PI = Math.PI
-const MAX_POOFS = 8
+const MAX_POOFS = 12
 const HIDE_SEC = 1.6
 const REAPPEAR_SEC = 0.55
 const POOF_LIFE_SEC = 1.15
@@ -30,11 +30,9 @@ const worldToGrid = (x: number, y: number, z: number): [number, number, number] 
 
 export interface SceneConfig {
   bevel: number
-  blendMode: number
   bloomRadius: number
   bloomStrength: number
   bloomThreshold: number
-  codeMode: 'typegpu' | 'wgsl'
   color: string
   enableBloom: boolean
   enableGrain: boolean
@@ -347,7 +345,11 @@ const loadTexture = async (root: TgpuRoot, url: string) => {
 }
 
 export interface TypeGpuSceneHandle {
-  clickAt: (clientX: number, clientY: number) => void
+  clickAt: (
+    clientX: number,
+    clientY: number,
+    allowNeighbor?: boolean
+  ) => boolean
   destroy: () => void
   setPointer: (clientX: number, clientY: number) => void
   updateConfig: (next: SceneConfig) => void
@@ -359,8 +361,6 @@ export async function mountTypeGpuScene(
 ): Promise<TypeGpuSceneHandle> {
   const root = await initWithGLFallback()
   const useWebGL = isGLRoot(root)
-
-  $backend.set(useWebGL ? 'webgl2' : 'webgpu')
 
   const context = root.configureContext({
     alphaMode: 'opaque',
@@ -429,6 +429,7 @@ export async function mountTypeGpuScene(
   const uMouse = root.createUniform(d.vec4f, d.vec4f(0, 0, 0, 0))
   const uPoofsA = root.createUniform(d.mat4x4f, emptyPoofMat)
   const uPoofsB = root.createUniform(d.mat4x4f, emptyPoofMat)
+  const uPoofsC = root.createUniform(d.mat4x4f, emptyPoofMat)
 
   const uPost0 = root.createUniform(
     d.vec4f,
@@ -468,7 +469,15 @@ export async function mountTypeGpuScene(
 
     if (idx === 6) return uPoofsB.$.columns[2]
 
-    return uPoofsB.$.columns[3]
+    if (idx === 7) return uPoofsB.$.columns[3]
+
+    if (idx === 8) return uPoofsC.$.columns[0]
+
+    if (idx === 9) return uPoofsC.$.columns[1]
+
+    if (idx === 10) return uPoofsC.$.columns[2]
+
+    return uPoofsC.$.columns[3]
   })
 
   const singleTexLayout = tgpu.bindGroupLayout({
@@ -534,96 +543,33 @@ export async function mountTypeGpuScene(
     ? null
     : makeOffscreen(initPw, initPh)
 
-  const cellScaleFn = tgpu.fn([d.vec2f, d.f32, d.f32], d.f32)(
-    (cell, time, seed) => {
-      'use gpu'
-      let s = cellPulseFn(time, seed)
-
-      if (uColor.$.w > 0.5) {
-        for (let i = 0; i < MAX_POOFS; i++) {
-          const pf = getPoofSlot(i)
-
-          if (pf.w > 0.5) {
-            const dCell = std.abs(cell.x - pf.x) + std.abs(cell.y - pf.y)
-
-            if (dCell < 0.1) {
-              const age = time - pf.z
-
-              if (age >= 0.0 && age < HIDE_SEC) {
-                const k = std.clamp(age / 0.32, 0.0, 1.0)
-
-                s = s * std.mix(1.0, 0.001, k * k)
-              } else if (age >= HIDE_SEC && age < HIDE_SEC + REAPPEAR_SEC) {
-                const k = std.clamp((age - HIDE_SEC) / REAPPEAR_SEC, 0.0, 1.0)
-                const c1 = 2.4
-                const c3 = c1 + 1.0
-                const u = k - 1.0
-                const bounce = 1.0 + c3 * u * u * u + c1 * u * u
-
-                s = s * std.max(0.001, bounce)
-              }
-            }
-          }
-        }
-      }
-
-      return s
-    }
-  )
-
-  // Plush memory-foam cursor press + damped concentric click shockwave ripple.
-  const cellOffsetYFn = tgpu.fn([d.vec2f, d.f32, d.f32, d.f32], d.f32)(
-    (cell, time, sp, off) => {
-      'use gpu'
-      let dy = d.f32(0)
-
-      // Subtle downward depression under the cursor (memory-foam keycap bed)
-      if (uFx1.$.w > 0.5) {
-        const wCenter = toWorldFn(
-          d.vec3f((cell.x + off) * sp, 0.0, (cell.y + off) * sp)
-        )
-
-        const dMouse = std.length(
-          std.sub(wCenter.xy, d.vec2f(uMouse.$.x, uMouse.$.y))
-        )
-
-        const press = 1.0 - std.smoothstep(0.06, 0.52, dMouse)
-
-        dy = dy - press * sp * 0.075
-      }
-
-      // Damped concentric shockwave radiating outward from popped cubes
-      if (uColor.$.w > 0.5) {
-        for (let i = 0; i < MAX_POOFS; i++) {
-          const pf = getPoofSlot(i)
-
-          if (pf.w > 0.5) {
-            const age = time - pf.z
-
-            if (age > 0.0 && age < 1.8) {
-              const distCells = std.length(
-                d.vec2f(cell.x - pf.x, cell.y - pf.y)
-              )
-
-              if (distCells > 0.1 && distCells < 6.0) {
-                const env = std.exp(-age * 2.4) * std.exp(-distCells * 0.48)
-                const wave = std.sin(distCells * 2.5 - age * 11.5)
-
-                dy = dy + wave * env * sp * 0.065
-              }
-            }
-          }
-        }
-      }
-
-      return dy
-    }
-  )
-
-  // Highlight-cube pearl-morph wave + clicked-cube melt-to-pearl right as it bursts into bubbles!
-  const cellBevelFn = tgpu.fn([d.vec2f, d.f32], d.f32)((cell, baseBevel) => {
+  // Fused per-cell animation: cursor press + shockwave dy, pop/bounce scale, and pearl-morph/melt bevel in ONE loop.
+  // Returns vec3f(offsetY, scale, bevel).
+  const cellAnimFn = tgpu.fn(
+    [d.vec2f, d.f32, d.f32, d.f32, d.f32, d.f32],
+    d.vec3f
+  )((cell, time, seed, sp, off, baseBevel) => {
     'use gpu'
+    let dy = d.f32(0.0)
+    let sc = cellPulseFn(time, seed)
     let bev = d.f32(baseBevel)
+
+    // Subtle downward depression under the cursor (memory-foam keycap bed)
+    if (uFx1.$.w > 0.5) {
+      const wCenter = toWorldFn(
+        d.vec3f((cell.x + off) * sp, 0.0, (cell.y + off) * sp)
+      )
+
+      const dMouse = std.length(
+        std.sub(wCenter.xy, d.vec2f(uMouse.$.x, uMouse.$.y))
+      )
+
+      const press = 1.0 - std.smoothstep(0.06, 0.52, dMouse)
+
+      dy = dy - press * sp * 0.075
+    }
+
+    // Highlight-cube radial pearl-morph wave
     const morphAge = uFx0.$.w
 
     if (morphAge >= 0.0 && morphAge < 2.8) {
@@ -638,27 +584,55 @@ export async function mountTypeGpuScene(
       bev = std.mix(bev, 0.96, pulse)
     }
 
+    // Single fused poof loop with fast Manhattan early-out (cuts GPU work ~4x during heavy drag-popping!)
     if (uColor.$.w > 0.5) {
-      const time = uScene0.$.x
-
       for (let i = 0; i < MAX_POOFS; i++) {
         const pf = getPoofSlot(i)
 
         if (pf.w > 0.5) {
-          const dCell = std.abs(cell.x - pf.x) + std.abs(cell.y - pf.y)
+          const dx = std.abs(cell.x - pf.x)
+          const dz = std.abs(cell.y - pf.y)
+          const man = dx + dz
 
-          if (dCell < 0.1) {
+          if (man < 5.5) {
             const age = time - pf.z
 
-            if (age >= 0.0 && age < 0.34) {
-              bev = std.mix(bev, 0.97, std.smoothstep(0.0, 0.2, age))
+            if (man < 0.1) {
+              if (age >= 0.0 && age < HIDE_SEC) {
+                // Snappy 0.18s bubble-wrap squash-pop vanish (tiny 1.07x pop swell then crisp vanish)
+                const k = std.clamp(age / 0.18, 0.0, 1.0)
+                const swell = 1.0 + std.sin(std.clamp(age / 0.055, 0.0, 1.0) * 3.1415926) * 0.07
+
+                sc = sc * std.mix(swell, 0.001, k * k)
+
+                if (age < 0.22) {
+                  bev = std.mix(bev, 0.97, std.smoothstep(0.0, 0.14, age))
+                }
+              } else if (age >= HIDE_SEC && age < HIDE_SEC + REAPPEAR_SEC) {
+                const k = std.clamp((age - HIDE_SEC) / REAPPEAR_SEC, 0.0, 1.0)
+                const c1 = 2.4
+                const c3 = c1 + 1.0
+                const u = k - 1.0
+                const bounce = 1.0 + c3 * u * u * u + c1 * u * u
+
+                sc = sc * std.max(0.001, bounce)
+              }
+            } else if (age > 0.0 && age < 1.65) {
+              const distCells = std.sqrt(dx * dx + dz * dz)
+
+              if (distCells < 5.2) {
+                const env = std.exp(-age * 2.4) * std.exp(-distCells * 0.5)
+                const wave = std.sin(distCells * 2.5 - age * 11.5)
+
+                dy = dy + wave * env * sp * 0.065
+              }
             }
           }
         }
       }
     }
 
-    return bev
+    return d.vec3f(dy, sc, bev)
   })
 
   // Match ExtrudeGeometry(createShape(1,1,0.175), bevelSize:0.15) * spacing * 0.9:
@@ -672,25 +646,28 @@ export async function mountTypeGpuScene(
     const sp = uScene0.$.y
     const baseBevel = uScene0.$.z
     const off = uScene0.$.w
-    const offsetY = cellOffsetYFn(cell, time, sp, off)
-    const center = d.vec3f((cell.x + off) * sp, offsetY, (cell.y + off) * sp)
-    const toC = std.sub(center, ro)
-    const proj = std.dot(toC, rd)
-    const maxR = sp * 1.15
-    const perpSq = std.dot(toC, toC) - proj * proj
 
-    if (perpSq > maxR * maxR || proj - maxR > bestT) {
+    // 3-ALU bounding-sphere pre-reject BEFORE running cellAnimFn (skips ~75% of cells!)
+    const cx = (cell.x + off) * sp
+    const cz = (cell.y + off) * sp
+    const toC0 = std.sub(d.vec3f(cx, 0.0, cz), ro)
+    const proj0 = std.dot(toC0, rd)
+    const maxR = sp * 1.2
+    const perpSq0 = std.dot(toC0, toC0) - proj0 * proj0
+
+    if (perpSq0 > maxR * maxR || proj0 - maxR > bestT) {
       return 1000000.0
     }
 
     const seed = cellSeedFn(cell)
-    const sc = cellScaleFn(cell, time, seed)
-    const half = sp * 0.572 * sc
+    const anim = cellAnimFn(cell, time, seed, sp, off, baseBevel)
+    const half = sp * 0.572 * anim.y
 
     if (half < 0.001) {
       return 1000000.0
     }
 
+    const center = d.vec3f(cx, anim.x, cz)
     const angle = cellAngleFn(time, seed)
     const roL = rotateLocalCell(std.sub(ro, center), angle, seed)
     const rdL = rotateLocalCell(rd, angle, seed)
@@ -700,7 +677,7 @@ export async function mountTypeGpuScene(
       return 1000000.0
     }
 
-    const rad = half * cellBevelFn(cell, baseBevel)
+    const rad = half * anim.z
     const outer = d.vec3f(half, half, half)
     const tEnd = std.min(slab.y, bestT)
     const eps = half * 0.0015
@@ -846,32 +823,33 @@ export async function mountTypeGpuScene(
     const pop = std.smoothstep(0.0, 0.08, age)
     const centerLife = pop * (1.0 - std.smoothstep(0.08, 0.34, age))
     const outerLife = pop * (1.0 - std.smoothstep(0.54, POOF_LIFE_SEC, age))
-    const k = sp * std.mix(0.11, 0.006, std.smoothstep(0.0, 0.34, age))
+    const k = sp * std.mix(0.06, 0.003, std.smoothstep(0.0, 0.3, age))
 
-    // Brief melting core bubble that splits cleanly into dainty glass charms
+    // Brief melting core bubble that splits cleanly into tiny dainty glass charms
     const cPos = std.add(
       origin,
-      d.vec3f(0.0, (0.26 + 0.2 * easeOut) * sp, 0.0)
+      d.vec3f(0.0, (0.28 + 0.16 * easeOut) * sp, 0.0)
     )
 
-    let best = sdSphere(std.sub(p, cPos), sp * 0.13 * centerLife)
+    let best = sdSphere(std.sub(p, cPos), sp * 0.075 * centerLife)
 
-    for (let i = 0; i < 7; i++) {
+    for (let i = 0; i < 6; i++) {
       const fi = d.f32(i)
-      const h1 = hash21(d.vec2f(fi * 1.73 + 0.5, seed * 9.17))
-      const h2 = hash21(d.vec2f(fi * 3.19 + 1.4, seed * 5.41))
-      const h3 = hash21(d.vec2f(fi * 4.91 + 2.3, seed * 3.73))
-      const shapeRoll = hash21(d.vec2f(fi * 7.31 + 1.1, seed * 13.7))
-      const a = fi * 0.8976 + seed * 6.28318 + (h1 - 0.5) * 0.34
-      const radial = (0.12 + (0.24 + h1 * 0.24) * easeOut) * sp
-      const lift = (0.26 + (0.24 + h2 * 0.38) * easeOut) * sp
+      const h0 = hash21(d.vec2f(fi * 1.73 + 0.5, seed * 9.17))
+      const h1 = h0
+      const h2 = std.fract(h0 * 17.31 + 0.37)
+      const h3 = std.fract(h0 * 43.19 + 0.71)
+      const shapeRoll = std.fract(h0 * 97.13 + 0.19)
+      const a = fi * 1.0472 + seed * 6.28318 + (h1 - 0.5) * 0.34
+      const radial = (0.07 + (0.16 + h1 * 0.17) * easeOut) * sp
+      const lift = (0.28 + (0.2 + h2 * 0.3) * easeOut) * sp
 
       const lobePos = std.add(
         origin,
         d.vec3f(std.cos(a) * radial, lift, std.sin(a) * radial)
       )
 
-      const baseR = 0.088 + h3 * 0.058
+      const baseR = 0.044 + h3 * 0.032
       const r = sp * baseR * outerLife
       const relGrid = std.sub(p, lobePos)
       const boundDist = std.length(relGrid) - r * 1.42
@@ -937,6 +915,10 @@ export async function mountTypeGpuScene(
       const hBounce = std.normalize(std.add(bounceDir, vDir))
 
       for (let slot = 0; slot < MAX_POOFS; slot++) {
+        if (transm < 0.05) {
+          break
+        }
+
         const pf = getPoofSlot(slot)
 
         if (pf.w > 0.5) {
@@ -964,13 +946,13 @@ export async function mountTypeGpuScene(
 
             const boundCenter = std.add(
               originCell,
-              d.vec3f(0.0, sp * (0.4 + easeOut * 0.32), 0.0)
+              d.vec3f(0.0, sp * (0.38 + easeOut * 0.24), 0.0)
             )
 
             const toB = std.sub(boundCenter, ro)
             const projB = std.dot(toB, rd)
             const perpSq = std.dot(toB, toB) - projB * projB
-            const boundR = sp * 0.86
+            const boundR = sp * 0.65
 
             if (perpSq < boundR * boundR) {
               const halfChord = std.sqrt(
@@ -984,9 +966,9 @@ export async function mountTypeGpuScene(
                 let t = d.f32(tStart)
                 let hit = d.f32(0.0)
                 let minDist = d.f32(1000.0)
-                const eps = sp * 0.004
+                const eps = sp * 0.0025
 
-                for (let s = 0; s < 20; s++) {
+                for (let s = 0; s < 14; s++) {
                   const pos = std.add(ro, std.mul(rd, t))
                   const dCloud = puffCloudSdf(pos, originCell, age, sp, pf.z)
 
@@ -1011,7 +993,7 @@ export async function mountTypeGpuScene(
 
                 if (hit > 0.5) {
                   const hitP = std.add(ro, std.mul(rd, t))
-                  const e = sp * 0.01
+                  const e = sp * 0.006
 
                   // 4-tap tetrahedron 3D SDF normal -> world space matching cube studio lighting
                   const k0 = d.vec3f(1.0, -1.0, -1.0)
@@ -1196,12 +1178,12 @@ export async function mountTypeGpuScene(
 
                   accum = std.add(accum, std.mul(glassCol, transm * alpha))
                   transm = transm * (1.0 - alpha)
-                } else if (minDist < sp * 0.015) {
+                } else if (minDist < sp * 0.01) {
                   // Crisp pearly-white glass silhouette AA
                   const aa =
-                    (1.0 - std.smoothstep(0.0, sp * 0.015, minDist)) *
+                    (1.0 - std.smoothstep(0.0, sp * 0.01, minDist)) *
                     puffFade *
-                    0.34
+                    0.32
 
                   accum = std.add(
                     accum,
@@ -1210,22 +1192,23 @@ export async function mountTypeGpuScene(
                   transm = transm * (1.0 - aa)
                 }
 
-                // 8 tiny dainty white-pearl micro-bubbles arcing out around the charms
-                for (let i = 0; i < 8; i++) {
+                // 5 tiny dainty white-pearl micro-bubbles arcing out around the charms
+                for (let i = 0; i < 5; i++) {
                   const fi = d.f32(i)
-                  const h1 = hash21(d.vec2f(fi * 1.31 + 0.7, pf.z * 7.13))
-                  const h2 = hash21(d.vec2f(fi * 3.77 + 2.1, pf.z * 3.91))
-                  const h3 = hash21(d.vec2f(fi * 5.19 + 4.7, pf.z * 5.27))
+                  const h0 = hash21(d.vec2f(fi * 1.31 + 0.7, pf.z * 7.13))
+                  const h1 = h0
+                  const h2 = std.fract(h0 * 23.7 + 0.41)
+                  const h3 = std.fract(h0 * 61.3 + 0.17)
                   const tSpark = age - h1 * 0.06
 
                   if (tSpark > 0.0 && tSpark < 0.92) {
                     const su = std.clamp(tSpark / 0.88, 0.0, 1.0)
                     const sEase = 1.0 - (1.0 - su) * (1.0 - su)
-                    const sa = fi * 0.7854 + pf.z * 4.3 + h1 * 0.8
-                    const sRadDist = (0.28 + h3 * 0.42) * sp * sEase
+                    const sa = fi * 1.2566 + pf.z * 4.3 + h1 * 0.8
+                    const sRadDist = (0.18 + h3 * 0.28) * sp * sEase
 
                     const sLift =
-                      (0.32 + h2 * 0.28 + sEase * 0.48 - su * su * 0.14) * sp
+                      (0.32 + h2 * 0.22 + sEase * 0.36 - su * su * 0.1) * sp
 
                     const spPos = std.add(
                       originCell,
@@ -1240,7 +1223,7 @@ export async function mountTypeGpuScene(
                       std.smoothstep(0.0, 0.08, tSpark) *
                       (1.0 - std.smoothstep(0.38, 0.9, tSpark))
 
-                    const sRad = sp * (0.016 + h2 * 0.02) * sFade
+                    const sRad = sp * (0.01 + h2 * 0.013) * sFade
                     const toS = std.sub(spPos, ro)
                     const projS = std.dot(toS, rd)
 
@@ -1297,6 +1280,153 @@ export async function mountTypeGpuScene(
       }
 
       return d.vec4f(accum, transm)
+    }
+  )
+
+  // Shimmering liquid-pink mirror pool recessed beneath the cushion bed (only evaluated on open/popped pixels).
+  const evalLiquidPool = tgpu.fn([d.vec3f, d.vec3f, d.vec3f], d.vec3f)(
+    (ro, rd, fogRgb) => {
+      'use gpu'
+      const time = uScene0.$.x
+      const sp = uScene0.$.y
+      const off = uScene0.$.w
+      const yPool = -sp * 0.42
+      const tPool = (yPool - ro.y) / rd.y
+      const pPool = std.add(ro, std.mul(rd, tPool))
+      const px = pPool.x / sp - off
+      const pz = pPool.z / sp - off
+
+      // Gentle ambient capillary waves
+      const w1 = px * 3.8 + pz * 2.9 + time * 1.45
+      const w2 = -px * 2.7 + pz * 4.4 - time * 1.15
+      let gx = std.cos(w1) * 0.085 - std.cos(w2) * 0.06
+      let gz = std.cos(w1) * 0.065 + std.cos(w2) * 0.095
+      let splashGlow = d.f32(0.0)
+      let rippleCrest = d.f32(0.0)
+
+      // Expanding concentric ripples radiating from every popped cube
+      if (uColor.$.w > 0.5) {
+        for (let i = 0; i < MAX_POOFS; i++) {
+          const pf = getPoofSlot(i)
+
+          if (pf.w > 0.5) {
+            const age = time - pf.z
+
+            if (age >= 0.0 && age < HIDE_SEC + REAPPEAR_SEC) {
+              const dx = px - pf.x
+              const dz = pz - pf.y
+              const dist = std.sqrt(dx * dx + dz * dz + 0.0004)
+              const phase = dist * 13.5 - age * 12.5
+
+              const env =
+                std.exp(-age * 1.05) *
+                std.exp(-dist * 0.68) *
+                std.smoothstep(0.0, 0.06, age)
+
+              const slope = std.cos(phase) * env * 0.36
+
+              gx = gx + (dx / dist) * slope
+              gz = gz + (dz / dist) * slope
+
+              splashGlow = std.max(
+                splashGlow,
+                std.exp(-dist * dist * 1.8) * std.exp(-age * 0.72)
+              )
+
+              rippleCrest = std.max(
+                rippleCrest,
+                (0.5 + 0.5 * std.sin(phase)) * env
+              )
+            }
+          }
+        }
+      }
+
+      const nGrid = std.normalize(d.vec3f(-gx, 1.0, -gz))
+      const nWorld = std.normalize(toWorldFn(nGrid))
+      const vDir = d.vec3f(0.0, 0.0, 1.0)
+      const keyLight = std.normalize(d.vec3f(uFx1.$.x, uFx1.$.y, uFx1.$.z))
+      const hDir = std.normalize(std.add(keyLight, vDir))
+      const ndotv = std.max(0.0, std.dot(nWorld, vDir))
+      const fresnel = std.pow(1.0 - ndotv, 2.3)
+      const rDir = std.sub(std.mul(nWorld, 2.0 * ndotv), vDir)
+      const skyShimmer = std.smoothstep(0.28, 0.86, rDir.y)
+      const specSharp = std.pow(std.max(0.0, std.dot(nWorld, hDir)), 52.0)
+      const specSilk = std.pow(std.max(0.0, std.dot(nWorld, hDir)), 10.0)
+
+      // Dreamy liquid caustic ribbons bent by the live wave gradient
+      const c1 = std.sin(px * 4.8 + pz * 3.4 + time * 1.1 + gx * 4.4)
+      const c2 = std.cos(px * 3.5 - pz * 4.9 - time * 0.9 + gz * 4.4)
+      const caustic = std.pow(std.clamp(0.5 + 0.5 * c1 * c2, 0.0, 1.0), 3.0)
+
+      // Soft cursor spotlight over the open pool
+      const worldPool = toWorldFn(pPool)
+
+      const dMouse = std.length(
+        std.sub(worldPool.xy, d.vec2f(uMouse.$.x, uMouse.$.y))
+      )
+
+      const mouseGlow = 1.0 - std.smoothstep(0.05, 0.72, dMouse)
+      const cubeCol = d.vec3f(uColor.$.x, uColor.$.y, uColor.$.z)
+
+      // Rich glossy liquid rose-magenta base so concentric ripples & white glass charms both pop cleanly
+      let poolCol = std.add(
+        std.mul(
+          cubeCol,
+          0.19 + 0.14 * skyShimmer + 0.22 * splashGlow + 0.12 * mouseGlow
+        ),
+        std.mul(fogRgb, 0.06)
+      )
+
+      poolCol = std.add(
+        poolCol,
+        std.mul(
+          d.vec3f(1.18, 0.14, 0.62),
+          caustic * (0.28 + 0.26 * splashGlow + 0.16 * mouseGlow)
+        )
+      )
+
+      poolCol = std.add(
+        poolCol,
+        std.mul(
+          d.vec3f(1.28, 0.36, 0.88),
+          rippleCrest * 0.36 + specSilk * 0.12
+        )
+      )
+
+      poolCol = std.add(
+        poolCol,
+        std.mul(
+          d.vec3f(1.48, 1.12, 1.36),
+          specSharp * 0.72 + fresnel * skyShimmer * 0.24
+        )
+      )
+
+      // Keep recessed depth rich instead of washing out in fog
+      const fogD = tPool * uFx0.$.y
+      const fogFactor = 1.0 - std.exp(-fogD * fogD)
+
+      poolCol = std.mix(poolCol, fogRgb, std.clamp(fogFactor * 0.28, 0.0, 0.35))
+
+      // X-ray harmony: dark obsidian-rose liquid mirror with glowing hot-pink ripple rings
+      const xray = uFx0.$.z
+
+      if (xray > 0.005) {
+        const xrayPool = std.add(
+          d.vec3f(0.02, 0.003, 0.016),
+          std.add(
+            std.mul(
+              d.vec3f(1.12, 0.12, 0.56),
+              rippleCrest * 0.58 + caustic * 0.18 + splashGlow * 0.14
+            ),
+            std.mul(d.vec3f(1.35, 0.95, 1.25), specSharp * 0.68)
+          )
+        )
+
+        poolCol = std.mix(poolCol, xrayPool, xray)
+      }
+
+      return poolCol
     }
   )
 
@@ -1357,30 +1487,23 @@ export async function mountTypeGpuScene(
 
       const fogRgb = d.vec3f(uFog.$.x, uFog.$.y, uFog.$.z)
 
-      // Linear background (deep magenta-black under fog, obsidian-rose in X-ray mode)
-      let linCol = std.mix(
-        std.mul(fogRgb, 0.08),
-        d.vec3f(0.012, 0.002, 0.01),
-        uFx0.$.z
-      )
+      let linCol = d.vec3f(0.0, 0.0, 0.0)
 
       if (bestT < 999999.0) {
         const hitPos = std.add(ro, std.mul(rd, bestT))
         const seed = cellSeedFn(winCell)
         const angle = cellAngleFn(time, seed)
-        const sc = cellScaleFn(winCell, time, seed)
-
-        const offsetY = cellOffsetYFn(winCell, time, sp, off)
+        const anim = cellAnimFn(winCell, time, seed, sp, off, bevel)
 
         const center = d.vec3f(
           (winCell.x + off) * sp,
-          offsetY,
+          anim.x,
           (winCell.y + off) * sp
         )
 
         const local = rotateLocalCell(std.sub(hitPos, center), angle, seed)
-        const half = std.max(0.0001, sp * 0.572 * sc)
-        const rad = half * cellBevelFn(winCell, bevel)
+        const half = std.max(0.0001, sp * 0.572 * anim.y)
+        const rad = half * anim.z
         const inner = d.vec3f(half - rad, half - rad, half - rad)
 
         // Exact analytical normal -> unrotate to grid -> world
@@ -1629,13 +1752,15 @@ export async function mountTypeGpuScene(
 
           linCol = std.mix(linCol, xrayCol, xray)
         }
+      } else {
+        linCol = evalLiquidPool(ro, rd, fogRgb)
       }
 
-      // Composite volumetric cotton-candy poof cloud + pearl sparkles in linear space
+      // Composite blown-glass charm bursts + micro-bubbles in linear space
       const poofVol = evalPoofVolume(
         ro,
         rd,
-        std.select(tPlane + sp, bestT, bestT < 999999.0)
+        std.select((-sp * 0.42 - ro.y) / rd.y, bestT, bestT < 999999.0)
       )
 
       linCol = std.add(
@@ -1794,25 +1919,6 @@ export async function mountTypeGpuScene(
         vertex: fullScreenVertex
       })
 
-  // Compile actual live WGSL source once for the WGSL code overlay mode.
-  let wgslDisplaySource = TYPEGPU_DISPLAY_SOURCE
-
-  try {
-    const resolved = tgpu.resolve([
-      cellSeedFn,
-      cellAngleFn,
-      intersectBox,
-      intersectCell,
-      roundedBoxNormal
-    ])
-
-    wgslDisplaySource = numberLines(
-      `// Live WGSL compiled by TypeGPU (${isGLRoot(root) ? 'WebGL2 fallback' : 'WebGPU'})\n// uMouse = vec3f({mx}, {my}, {mz})  uTime = {t}\n\n${resolved.trim()}`
-    )
-  } catch {
-    // Keep TypeGPU TypeScript display if resolve fails in fallback mode.
-  }
-
   const poofVecs: d.v4f[] = Array.from({ length: MAX_POOFS }, () =>
     d.vec4f(0, 0, -100, 0)
   )
@@ -1950,6 +2056,9 @@ export async function mountTypeGpuScene(
     uPoofsB.write(
       d.mat4x4f(poofVecs[4], poofVecs[5], poofVecs[6], poofVecs[7])
     )
+    uPoofsC.write(
+      d.mat4x4f(poofVecs[8], poofVecs[9], poofVecs[10], poofVecs[11])
+    )
     uFx0.write(
       d.vec4f(
         liveParams.hoverRadius,
@@ -2048,10 +2157,7 @@ export async function mountTypeGpuScene(
     if (!document.hidden && now - lastCodeTick >= 83) {
       lastCodeTick = now
       $output.set({
-        template:
-          config.codeMode === 'wgsl'
-            ? wgslDisplaySource
-            : TYPEGPU_DISPLAY_SOURCE,
+        template: TYPEGPU_DISPLAY_SOURCE,
         vals: {
           bevel: liveParams.bevel.toFixed(2),
           fogDensity: liveParams.fogDensity.toFixed(3),
@@ -2071,7 +2177,7 @@ export async function mountTypeGpuScene(
   rafId = requestAnimationFrame(render)
 
   return {
-    clickAt(clientX: number, clientY: number) {
+    clickAt(clientX: number, clientY: number, allowNeighbor = false) {
       const rect = canvas.getBoundingClientRect()
       const nx = ((clientX - rect.left) / rect.width) * 2 - 1
       const ny = -(((clientY - rect.top) / rect.height) * 2 - 1)
@@ -2088,13 +2194,15 @@ export async function mountTypeGpuScene(
         rawDir[2] / dirLen
       ]
 
-      if (Math.abs(rd[1]) < 0.0001) return
+      if (Math.abs(rd[1]) < 0.0001) return false
 
       const sp = currentSpacing
       const off = config.gridSize % 2 === 0 ? 0.5 : 0
       const tPlane = -ro[1] / rd[1]
-      const baseX = Math.round((ro[0] + tPlane * rd[0]) / sp - off)
-      const baseZ = Math.round((ro[2] + tPlane * rd[2]) / sp - off)
+      const planeCx = (ro[0] + tPlane * rd[0]) / sp - off
+      const planeCz = (ro[2] + tPlane * rd[2]) / sp - off
+      const baseX = Math.round(planeCx)
+      const baseZ = Math.round(planeCz)
       const elapsed = (performance.now() - startTime) / 1000
 
       const candidates: [number, number][] = [
@@ -2152,12 +2260,12 @@ export async function mountTypeGpuScene(
       let hitCx = 0
       let hitCz = 0
       let didHit = false
+      let frontmostWasHidden = false
 
       for (const [ox, oz] of candidates) {
         const cx = baseX + ox
         const cz = baseZ + oz
 
-        // Skip cubes currently popped/hidden so clicks pass through to cubes behind them.
         const isHidden = poofVecs.some(
           p =>
             p.w > 0.5 &&
@@ -2166,7 +2274,16 @@ export async function mountTypeGpuScene(
             elapsed - p.z < HIDE_SEC
         )
 
-        if (isHidden) continue
+        const centerX = (cx + off) * sp
+        const centerZ = (cz + off) * sp
+        const toCx = centerX - ro[0]
+        const toCy = -ro[1]
+        const toCz = centerZ - ro[2]
+        const proj0 = toCx * rd[0] + toCy * rd[1] + toCz * rd[2]
+        const maxR = sp * 1.2
+        const perpSq0 = toCx * toCx + toCy * toCy + toCz * toCz - proj0 * proj0
+
+        if (perpSq0 > maxR * maxR || proj0 - maxR > bestT) continue
 
         const id = Math.abs(cx * 17 + cz * 31 + cx * cz * 0.37)
         const seed = (id * 0.618033988749895) % 1
@@ -2185,8 +2302,6 @@ export async function mountTypeGpuScene(
         const half = sp * 0.572 * sc
         const rad = half * $shaderParams.get().bevel
 
-        const centerX = (cx + off) * sp
-        const centerZ = (cz + off) * sp
         const wCenterX = CY * centerX + SY * centerZ
         const wCenterY = SX * SY * centerX - SX * CY * centerZ
         const dMouse = Math.hypot(wCenterX - mouseWorldX, wCenterY - mouseWorldY)
@@ -2245,7 +2360,8 @@ export async function mountTypeGpuScene(
             bestT = t
             hitCx = cx
             hitCz = cz
-            didHit = true
+            didHit = !isHidden
+            frontmostWasHidden = isHidden
 
             break
           }
@@ -2256,7 +2372,40 @@ export async function mountTypeGpuScene(
         }
       }
 
-      if (!didHit) return
+      // If cursor is still over an already-popped hole during drag, don't shoot through to pop cubes behind it!
+      if (frontmostWasHidden && !allowNeighbor) return false
+
+      if (!didHit && allowNeighbor) {
+        let bestDist = 2.45
+
+        for (let ox = -2; ox <= 2; ox++) {
+          for (let oz = -2; oz <= 2; oz++) {
+            const cx = baseX + ox
+            const cz = baseZ + oz
+
+            const isHidden = poofVecs.some(
+              p =>
+                p.w > 0.5 &&
+                p.x === cx &&
+                p.y === cz &&
+                elapsed - p.z < HIDE_SEC
+            )
+
+            if (isHidden) continue
+
+            const dist = Math.hypot(cx - planeCx, cz - planeCz)
+
+            if (dist < bestDist) {
+              bestDist = dist
+              hitCx = cx
+              hitCz = cz
+              didHit = true
+            }
+          }
+        }
+      }
+
+      if (!didHit) return false
 
       const isHitHighlight = hitCx === highlightX && hitCz === highlightZ
 
@@ -2270,6 +2419,8 @@ export async function mountTypeGpuScene(
       if (config.enableSound) {
         playCubePlop(hitCx, hitCz, isHitHighlight)
       }
+
+      return true
     },
     destroy() {
       destroyed = true

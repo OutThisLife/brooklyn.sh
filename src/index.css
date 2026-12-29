@@ -2,7 +2,16 @@
 @tailwind components;
 @tailwind utilities;
 
+@font-face {
+  font-display: swap;
+  font-family: 'Allo';
+  font-style: normal;
+  font-weight: 100 900;
+  src: url('allo-font/fonts/webfonts/AlloVariable.woff2') format('woff2');
+}
+
 :root {
+  --allo-rond: 48;
   --columns: 40;
   --vsq: calc(0.5dvw + 0.5dvh);
   --cell: calc((var(--vsq) * 50) / var(--columns));
@@ -29,11 +38,12 @@ body,
 html {
   @apply tracking-tight cursor-none;
 
-  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: 'Allo', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-optical-sizing: auto;
+  font-variation-settings: 'ROND' var(--allo-rond, 48);
   -moz-osx-font-smoothing: grayscale;
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
-  font-feature-settings: 'ss01' on, 'calt' off;
   font-size: clamp(0.8125rem, 0.75rem + 0.2vw, 1rem);
   line-height: 1.75;
   text-rendering: optimizeLegibility;
@@ -42,7 +52,7 @@ html {
 pre,
 code,
 .font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 img,
@@ -65,12 +75,43 @@ strong {
   background: rgba(0, 0, 0, 0.95);
 }
 
-#root > div[class*="leva"] {
-  @apply absolute top-auto bottom-5 right-5 z-50;
+.tune-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  background: transparent;
+  cursor: pointer;
+}
 
-  button {
-    @apply px-2 font-medium font-sans;
-  }
+.tune-range::-webkit-slider-runnable-track {
+  height: 1.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.tune-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 9px;
+  height: 9px;
+  margin-top: -3.75px;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 8px rgba(255, 210, 238, 0.55);
+}
+
+.tune-range::-moz-range-track {
+  height: 1.5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.tune-range::-moz-range-thumb {
+  width: 9px;
+  height: 9px;
+  border: 0;
+  border-radius: 999px;
+  background: #fff;
 }
 
 @media (pointer: coarse) {

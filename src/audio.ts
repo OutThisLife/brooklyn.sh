@@ -13,6 +13,9 @@ const PENTATONIC_HZ = [
 ]
 
 let audioCtx: AudioContext | null = null
+let masterFilter: BiquadFilterNode | null = null
+let lastPlopAt = 0
+let comboStep = 0
 
 const getCtx = (): AudioContext | null => {
   if (typeof window === 'undefined') return null
@@ -26,10 +29,10 @@ const getCtx = (): AudioContext | null => {
     if (!Ctor) return null
 
     audioCtx = new Ctor()
-  }
-
-  if (audioCtx.state === 'suspended') {
-    void audioCtx.resume()
+    masterFilter = audioCtx.createBiquadFilter()
+    masterFilter.type = 'lowpass'
+    masterFilter.frequency.value = 2100
+    masterFilter.connect(audioCtx.destination)
   }
 
   return audioCtx
@@ -37,6 +40,7 @@ const getCtx = (): AudioContext | null => {
 
 const triggerTone = (
   ctx: AudioContext,
+  dest: AudioNode,
   freq: number,
   startAt: number,
   gainPeak: number,
@@ -45,7 +49,6 @@ const triggerTone = (
 ) => {
   const osc = ctx.createOscillator()
   const gain = ctx.createGain()
-  const filter = ctx.createBiquadFilter()
 
   osc.type = 'sine'
   osc.frequency.setValueAtTime(freq * 0.86, startAt)
@@ -54,17 +57,12 @@ const triggerTone = (
     startAt + 0.045
   )
 
-  filter.type = 'lowpass'
-  filter.frequency.setValueAtTime(2600, startAt)
-  filter.frequency.exponentialRampToValueAtTime(900, startAt + decay)
-
   gain.gain.setValueAtTime(0.0001, startAt)
   gain.gain.linearRampToValueAtTime(gainPeak, startAt + 0.008)
   gain.gain.exponentialRampToValueAtTime(0.0001, startAt + decay)
 
-  osc.connect(filter)
-  filter.connect(gain)
-  gain.connect(ctx.destination)
+  osc.connect(gain)
+  gain.connect(dest)
 
   osc.start(startAt)
   osc.stop(startAt + decay + 0.02)
@@ -75,22 +73,38 @@ export function playCubePlop(
   cz: number,
   isHighlight: boolean
 ): void {
+  const nowMs = performance.now()
+
+  if (!isHighlight && nowMs - lastPlopAt < 45) return
+
+  // Smooth ascending pentatonic arpeggio when chaining drag-pops; resets after a short pause
+  if (nowMs - lastPlopAt < 340) {
+    comboStep = (comboStep + 1) % PENTATONIC_HZ.length
+  } else {
+    comboStep = Math.abs(Math.round(cx * 3 + cz * 5)) % 4
+  }
+
+  lastPlopAt = nowMs
+
   const ctx = getCtx()
 
-  if (!ctx) return
+  if (!ctx || !masterFilter) return
+
+  if (ctx.state === 'suspended') {
+    void ctx.resume()
+  }
 
   const now = ctx.currentTime
-  const idx = Math.abs(Math.round(cx * 3 + cz * 5)) % PENTATONIC_HZ.length
-  const baseFreq = PENTATONIC_HZ[idx]
+  const baseFreq = PENTATONIC_HZ[comboStep]
 
   if (isHighlight) {
     // Soft shimmering fifth chime for the white highlight cube
-    triggerTone(ctx, baseFreq, now, 0.075, 1.04, 0.32)
-    triggerTone(ctx, baseFreq * 1.5, now + 0.045, 0.055, 1.02, 0.36)
+    triggerTone(ctx, masterFilter, baseFreq, now, 0.075, 1.04, 0.32)
+    triggerTone(ctx, masterFilter, baseFreq * 1.5, now + 0.045, 0.055, 1.02, 0.36)
 
     return
   }
 
   // Glossy silicone bubble-plop with gentle upward pitch bend
-  triggerTone(ctx, baseFreq, now, 0.065, 1.12, 0.19)
+  triggerTone(ctx, masterFilter, baseFreq, now, 0.065, 1.12, 0.19)
 }

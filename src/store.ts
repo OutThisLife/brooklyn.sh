@@ -5,8 +5,6 @@ export const $output = atom<{
   vals: Record<string, string>
 }>({ template: '', vals: {} })
 
-export const $backend = atom<'webgpu' | 'webgl2'>('webgpu')
-
 export interface LiveShaderParams {
   bevel: number
   fogDensity: number
