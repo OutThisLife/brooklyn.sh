@@ -49,7 +49,7 @@ export default function App() {
           dpr={[1, 1.5]}
           eventPrefix="client"
           eventSource={stage ?? undefined}
-          gl={{ antialias: false, powerPreference: 'high-performance' }}
+          gl={{ antialias: true, powerPreference: 'high-performance' }}
           orthographic>
           <Suspense>
             <Scene />

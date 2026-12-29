@@ -7,9 +7,9 @@ export default function Geometry() {
   const geometry = useMemo(() => {
     const mesh = new THREE.ExtrudeGeometry(createShape(1, 1, 0.175), {
       bevelEnabled: true,
-      bevelSegments: 5,
+      bevelSegments: 16,
       bevelSize: 0.15,
-      curveSegments: 6,
+      curveSegments: 16,
       depth: 1 - 0.175 - eps
     })
 
