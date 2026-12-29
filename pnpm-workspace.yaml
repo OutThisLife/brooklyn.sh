@@ -1,0 +1,7 @@
+# These packages ship prebuilt binaries; no install-time scripts are needed.
+allowBuilds:
+  '@swc/core@1.7.5': false
+  'esbuild@0.21.5': false
+
+overrides:
+  'leva>@radix-ui/react-portal': '1.0.2'

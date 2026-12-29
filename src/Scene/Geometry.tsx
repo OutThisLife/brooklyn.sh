@@ -5,17 +5,17 @@ import { createShape, eps } from '../../utils'
 
 export default function Geometry() {
   const geometry = useMemo(() => {
-    const geometry = new THREE.ExtrudeGeometry(createShape(1, 1, 0.175), {
+    const mesh = new THREE.ExtrudeGeometry(createShape(1, 1, 0.175), {
       bevelEnabled: true,
-      bevelSegments: 16,
+      bevelSegments: 5,
       bevelSize: 0.15,
-      curveSegments: 16,
+      curveSegments: 6,
       depth: 1 - 0.175 - eps
     })
 
-    geometry.center()
+    mesh.center()
 
-    return geometry
+    return mesh
   }, [])
 
   useEffect(() => () => geometry.dispose(), [geometry])

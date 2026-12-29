@@ -1,21 +1,40 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 export default function Cursor() {
   const ref = useRef<HTMLDivElement>(null)
 
+  const [enabled, setEnabled] = useState(
+    () => !window.matchMedia('(pointer: coarse)').matches
+  )
+
   useEffect(() => {
+    const mq = window.matchMedia('(pointer: coarse)')
+    const onChange = () => setEnabled(!mq.matches)
+
+    mq.addEventListener('change', onChange)
+
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    if (!enabled) return
+
     const el = ref.current
 
     if (!el) return
 
     const onMove = (e: PointerEvent) => {
+      if (e.pointerType !== 'mouse') return
+
       el.style.transform = `translate3d(${e.clientX}px, ${e.clientY}px, 0)`
     }
 
     window.addEventListener('pointermove', onMove, { passive: true })
 
     return () => window.removeEventListener('pointermove', onMove)
-  }, [])
+  }, [enabled])
+
+  if (!enabled) return null
 
   return (
     <div

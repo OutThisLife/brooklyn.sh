@@ -2,16 +2,14 @@ import { Instances } from '@react-three/drei'
 import type { ThreeEvent } from '@react-three/fiber'
 import { useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
-import { lazy, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 
-import { poof } from './Poof'
-
-const Geometry = lazy(() => import('./Geometry'))
-const Material = lazy(() => import('./Material'))
-const Output = lazy(() => import('./Output'))
-const Particle = lazy(() => import('./Particle'))
-const Poof = lazy(() => import('./Poof'))
+import Geometry from './Geometry'
+import Material from './Material'
+import Output from './Output'
+import Particle from './Particle'
+import Poof, { poof } from './Poof'
 
 const ROT: [number, number, number] = [Math.PI / 5, -Math.PI / 4, 0]
 
@@ -22,11 +20,11 @@ const gridInvQ = new THREE.Quaternion()
 const HIDE_MS = 1600
 
 export default function Scene() {
-  const { viewport } = useThree()
+  const viewport = useThree(st => st.viewport)
 
   const { color, gridSize } = useControls({
     color: { label: 'Color', value: '#f51155' },
-    gridSize: { label: 'Grid Size', max: 20, min: 1, value: 16 }
+    gridSize: { label: 'Grid Size', max: 20, min: 1, step: 1, value: 16 }
   })
 
   const span = useMemo(
@@ -38,11 +36,20 @@ export default function Scene() {
   const spacing = useMemo(() => span / steps, [span, steps])
   const count = gridSize ** 2
 
-  const cellPos = (i: number): [number, number, number] => [
-    (Math.floor(i / gridSize) - steps / 2) * spacing,
-    0,
-    ((i % gridSize) - steps / 2) * spacing
-  ]
+  const positions = useMemo(
+    () =>
+      Array.from(
+        { length: count },
+        (_, i): [number, number, number] => [
+          (Math.floor(i / gridSize) - steps / 2) * spacing,
+          0,
+          ((i % gridSize) - steps / 2) * spacing
+        ]
+      ),
+    [count, gridSize, spacing, steps]
+  )
+
+  const cellPos = useCallback((i: number) => positions[i], [positions])
 
   const highlight = useMemo(() => {
     const o = new THREE.Vector3(
@@ -67,6 +74,20 @@ export default function Scene() {
   }, [gridSize, spacing, viewport.height, viewport.width])
 
   const [hidden, setHidden] = useState<Set<number>>(() => new Set())
+  const timers = useRef<Set<number>>(new Set())
+
+  useEffect(() => {
+    const active = timers.current
+
+    active.forEach(id => window.clearTimeout(id))
+    active.clear()
+    setHidden(new Set())
+
+    return () => {
+      active.forEach(id => window.clearTimeout(id))
+      active.clear()
+    }
+  }, [gridSize])
 
   const onClickCell = (e: ThreeEvent<MouseEvent>) => {
     if (e.instanceId === undefined) return
@@ -81,49 +102,42 @@ export default function Scene() {
 
     poof(cellPos(id), spacing)
 
-    window.setTimeout(
-      () =>
-        setHidden(s => {
-          if (!s.has(id)) return s
+    const timer = window.setTimeout(() => {
+      timers.current.delete(timer)
+      setHidden(s => {
+        if (!s.has(id)) return s
 
-          const ns = new Set(s)
-          ns.delete(id)
-          return ns
-        }),
-      HIDE_MS
-    )
+        const ns = new Set(s)
+
+        ns.delete(id)
+
+        return ns
+      })
+    }, HIDE_MS)
+
+    timers.current.add(timer)
   }
 
   const particles = useMemo(
     () =>
-      Array.from({ length: count }, (_, i) => (
+      positions.map((position, i) => (
         <Particle
           color={color}
           hidden={hidden.has(i)}
           highlight={i === highlight}
           id={i}
           key={`${gridSize}-${i}`}
-          position={cellPos(i)}
+          position={position}
           spacing={spacing}
         />
       )),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [color, count, gridSize, hidden, highlight, spacing, steps]
+    [color, gridSize, hidden, highlight, positions, spacing]
   )
 
   return (
     <>
       <group rotation={ROT}>
-        <Instances
-          key={gridSize}
-          onClick={onClickCell}
-          onPointerOut={() => {
-            document.body.style.cursor = ''
-          }}
-          onPointerOver={() => {
-            document.body.style.cursor = 'pointer'
-          }}
-          range={count}>
+        <Instances key={gridSize} onClick={onClickCell} range={count}>
           <Geometry />
           <Material />
 

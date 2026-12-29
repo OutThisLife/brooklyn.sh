@@ -42,17 +42,13 @@ export default function FX() {
   )
 
   return (
-    <Effects anisotropy={16} disableGamma multisamping={0}>
+    <Effects disableGamma multisamping={0}>
       <grainPass
-        args={[
-          {
-            blendMode: config.blendMode,
-            intensity: config.intensity,
-            size: config.size,
-            speed: config.speed
-          }
-        ]}
+        blendMode={config.blendMode}
         enabled={config.enableGrain}
+        intensity={config.intensity}
+        size={config.size}
+        speed={config.speed}
       />
 
       <unrealBloomPass

@@ -23,6 +23,7 @@ const kill = (key: number) => {
 }
 
 const N = 26
+const dotGeometry = new THREE.SphereGeometry(1, 10, 10)
 
 export default function Poof() {
   const poofs = useStore($poofs)
@@ -75,10 +76,12 @@ function PoofOne({ ev }: { ev: PoofEvent }) {
 
       const { delay, dir, origin, reach, size } = seeds[i]
       const start = origin.clone().multiplyScalar(s * 0.5)
+
       const end = dir
         .clone()
         .multiplyScalar(s * reach)
         .add(start)
+
       const dot = s * 0.055 * size
       const mat = mesh.material as THREE.MeshBasicMaterial
 
@@ -129,11 +132,11 @@ function PoofOne({ ev }: { ev: PoofEvent }) {
     <group ref={groupRef}>
       {seeds.map((s, i) => (
         <mesh
+          geometry={dotGeometry}
           key={i}
           ref={el => {
             meshRefs.current[i] = el
           }}>
-          <sphereGeometry args={[1, 10, 10]} />
           <meshBasicMaterial color={s.color} transparent />
         </mesh>
       ))}

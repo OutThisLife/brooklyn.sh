@@ -68,21 +68,43 @@ const GrainShader = {
 }
 
 export class GrainPass extends QuadPass {
-  private speed = 0
+  speed = 0
   private time = 0
 
   constructor(options: GrainOptions = {}) {
     super(GrainShader)
 
-    options.intensity !== undefined &&
-      (this.uniforms.intensity.value = options.intensity)
+    if (options.intensity !== undefined) this.intensity = options.intensity
 
-    options.size !== undefined && (this.uniforms.size.value = options.size)
+    if (options.size !== undefined) this.size = options.size
 
-    options.blendMode !== undefined &&
-      (this.uniforms.blendMode.value = options.blendMode)
+    if (options.blendMode !== undefined) this.blendMode = options.blendMode
 
-    this.speed = options.speed ?? 0
+    if (options.speed !== undefined) this.speed = options.speed
+  }
+
+  get blendMode() {
+    return this.uniforms.blendMode.value
+  }
+
+  set blendMode(v: number) {
+    this.uniforms.blendMode.value = v
+  }
+
+  get intensity() {
+    return this.uniforms.intensity.value
+  }
+
+  set intensity(v: number) {
+    this.uniforms.intensity.value = v
+  }
+
+  get size() {
+    return this.uniforms.size.value
+  }
+
+  set size(v: number) {
+    this.uniforms.size.value = v
   }
 
   render(

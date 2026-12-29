@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useControls } from 'leva'
+import { useMemo } from 'react'
 
 import { $output } from './Scene/Output'
 
@@ -19,6 +20,8 @@ export default function Code() {
     }
   })
 
+  const parts = useMemo(() => template.split(/\{(\w+)\}/g), [template])
+
   return (
     <pre
       className="
@@ -28,11 +31,11 @@ export default function Code() {
         font-mono text-[11px] leading-snug tracking-tight
       "
       style={{
-        color: `rgba(255, 255, 255, ${fillOpacity})`,
         WebkitMaskImage: mask,
+        color: `rgba(255, 255, 255, ${fillOpacity})`,
         maskImage: mask
       }}>
-      {template.split(/\{(\w+)\}/g).map((part, i) =>
+      {parts.map((part, i) =>
         i % 2 === 0 ? (
           part
         ) : (

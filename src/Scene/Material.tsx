@@ -137,24 +137,30 @@ export default function Material(props: MeshStandardMaterialProps) {
 
   const onBeforeCompile = useCallback(
     (v: WebGLProgramParametersWithUniforms) => {
-      v.defines = { ...v.defines, USE_ALPHAHASH: true, USE_UV: true }
+      v.defines = { ...v.defines, USE_UV: true }
       v.uniforms = { ...v.uniforms, ...uniforms }
 
       v.vertexShader = v.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
+          varying vec3 vPosition;
           varying vec3 vPos;
           varying vec3 vMouse;
           uniform vec3 uMouse;`
         )
-        .replace('#include <project_vertex>', vertex)
+        .replace(
+          '#include <project_vertex>',
+          `vPosition = position;
+          ${vertex}`
+        )
 
       v.fragmentShader = v.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
 
+          varying vec3 vPosition;
           varying vec3 vPos;
           varying vec3 vMouse;
 
@@ -185,7 +191,7 @@ export default function Material(props: MeshStandardMaterialProps) {
 
     tick.current += delta
 
-    if (tick.current < 1 / 12) return
+    if (tick.current < 1 / 12 || document.hidden) return
 
     tick.current = 0
 
