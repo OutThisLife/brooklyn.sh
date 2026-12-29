@@ -8,9 +8,19 @@ import {
   type TypeGpuSceneHandle,
   mountTypeGpuScene
 } from './gpu/scene'
+import { $shaderParams, $xray } from './store'
+
+const BIO_LINKS = [
+  { href: 'https://github.com/outthislife', label: 'github' },
+  { href: 'https://x.com/imbabybrooklyn', label: 'x' },
+  { href: 'https://linkedin.com/in/bbbrooklyn', label: 'linkedin' },
+  { href: '/resume.pdf', label: 'resume' },
+  { href: 'mailto:brooklyn.bb.nicholson@gmail.com', label: 'email' }
+] as const
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const bioRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<TypeGpuSceneHandle | null>(null)
 
   useControls('(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧ 🐇', {
@@ -44,13 +54,14 @@ export default function App() {
   })
 
   const sceneControls = useControls({
-    bevel: { label: 'Bevel', max: 0.72, min: 0.02, step: 0.01, value: 0.46 },
+    bevel: { label: 'Bevel', max: 0.96, min: 0.02, step: 0.01, value: 0.46 },
     codeMode: {
       label: 'Code',
       options: { 'Live WGSL': 'wgsl', TypeGPU: 'typegpu' },
       value: 'typegpu' as 'typegpu' | 'wgsl'
     },
     color: { label: 'Color', value: '#f51155' },
+    enableSound: { label: 'Sound', value: true },
     fog: { label: 'Fog', value: '#f800a8' },
     gridSize: { label: 'Grid Size', max: 20, min: 4, step: 1, value: 16 }
   })
@@ -94,6 +105,15 @@ export default function App() {
 
   configRef.current = config
 
+  // Sync Leva bevel slider changes into the shared live shader params store.
+  useEffect(() => {
+    const prev = $shaderParams.get()
+
+    if (Math.abs(prev.bevel - sceneControls.bevel) > 0.0001) {
+      $shaderParams.set({ ...prev, bevel: sceneControls.bevel })
+    }
+  }, [sceneControls.bevel])
+
   useEffect(() => {
     handleRef.current?.updateConfig(configRef.current)
   }, [sceneControls, fxControls])
@@ -129,12 +149,50 @@ export default function App() {
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       handleRef.current?.setPointer(e.clientX, e.clientY)
+
+      // Subtle proximity luminance lift on the bio block as cursor passes nearby.
+      const bio = bioRef.current
+
+      if (bio) {
+        const rect = bio.getBoundingClientRect()
+        const cx = rect.left + rect.width * 0.5
+        const cy = rect.top + rect.height * 0.5
+        const dist = Math.hypot(e.clientX - cx, e.clientY - cy)
+        const glow = Math.max(0, 1 - dist / 280)
+
+        bio.style.textShadow =
+          glow > 0.02
+            ? `0 0 ${Math.round(glow * 18)}px rgba(255, 200, 235, ${(glow * 0.65).toFixed(2)})`
+            : 'none'
+      }
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift' && !e.repeat) {
+        $xray.set(true)
+      }
+    }
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') {
+        $xray.set(false)
+      }
+    }
+
+    const onBlur = () => {
+      $xray.set(false)
     }
 
     window.addEventListener('pointermove', onPointerMove, { passive: true })
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', onBlur)
 
     return () => {
       window.removeEventListener('pointermove', onPointerMove)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', onBlur)
     }
   }, [])
 
@@ -148,13 +206,43 @@ export default function App() {
         }}>
         <canvas className="fixed inset-0 h-full w-full" ref={canvasRef} />
 
-        <p className="pointer-events-none fixed left-[30px] top-[30px] z-20 max-w-[calc(100vw-60px)] text-[12px] font-semibold leading-[1.38] text-white">
-          I am a full stack, design engineer; top ~0.05% token user
-          <br />
-          &amp; have been coding since I was ~12
-          <br />
-          w/ over 18 years of professional experience
-        </p>
+        <div
+          className="pointer-events-none fixed left-[30px] top-[30px] z-20 max-w-[calc(100vw-60px)]"
+          ref={bioRef}>
+          <p className="text-[12px] font-semibold leading-[1.38] text-white">
+            I am a full stack, design engineer; top ~0.05% token user
+            <br />
+            &amp; have been coding since I was ~12
+            <br />
+            w/ over 18 years of professional experience
+          </p>
+
+          <nav
+            aria-label="Links"
+            className="pointer-events-auto mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] font-medium text-white/55"
+            onClick={e => e.stopPropagation()}>
+            {BIO_LINKS.map((link, idx) => (
+              <span className="inline-flex items-center gap-1.5" key={link.label}>
+                {idx > 0 && (
+                  <span aria-hidden className="text-white/30">
+                    ·
+                  </span>
+                )}
+                <a
+                  className="transition-colors hover:text-white"
+                  href={link.href}
+                  rel={
+                    link.href.startsWith('http')
+                      ? 'noopener noreferrer'
+                      : undefined
+                  }
+                  target={link.href.startsWith('http') ? '_blank' : undefined}>
+                  {link.label}
+                </a>
+              </span>
+            ))}
+          </nav>
+        </div>
 
         <Code />
 

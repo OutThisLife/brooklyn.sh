@@ -1,12 +1,26 @@
 import { atom } from 'nanostores'
 
-export interface OutputState {
+export const $output = atom<{
   template: string
   vals: Record<string, string>
+}>({ template: '', vals: {} })
+
+export const $backend = atom<'webgpu' | 'webgl2'>('webgpu')
+
+export interface LiveShaderParams {
+  bevel: number
+  fogDensity: number
+  hoverRadius: number
 }
 
-export const $output = atom<OutputState>({ template: '', vals: {} })
+export const DEFAULT_SHADER_PARAMS: LiveShaderParams = {
+  bevel: 0.46,
+  fogDensity: 0.092,
+  hoverRadius: 0.745
+}
 
-export const $backend = atom<'initializing' | 'webgpu' | 'webgl2' | 'error'>(
-  'initializing'
-)
+export const $shaderParams = atom<LiveShaderParams>({
+  ...DEFAULT_SHADER_PARAMS
+})
+
+export const $xray = atom(false)
