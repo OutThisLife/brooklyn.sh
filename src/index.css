@@ -21,6 +21,7 @@ body,
   @apply 
   fixed inset-0 
   w-dvw h-dvh 
+  bg-black text-white
   overflow-hidden overscroll-none
   touch-none select-none;
 }

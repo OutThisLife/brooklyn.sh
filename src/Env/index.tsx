@@ -9,7 +9,7 @@ export default function Env() {
       <color args={['#000']} attach="background" />
       <fogExp2 args={[fog, 0.08]} attach="fog" />
 
-      <Environment environmentIntensity={0.24} preset="city" />
+      <Environment environmentIntensity={0.24} files="/city.hdr" />
     </>
   )
 }

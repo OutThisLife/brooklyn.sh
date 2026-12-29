@@ -53,11 +53,8 @@ export default function App() {
           orthographic>
           <Suspense>
             <Scene />
-            <FX />
-          </Suspense>
-
-          <Suspense fallback={null}>
             <Env />
+            <FX />
           </Suspense>
         </Canvas>
 
