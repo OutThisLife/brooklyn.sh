@@ -209,40 +209,40 @@ export default function App() {
         <div
           className="pointer-events-none fixed left-[30px] top-[30px] z-20 max-w-[calc(100vw-60px)]"
           ref={bioRef}>
-          <p className="text-[12px] font-semibold leading-[1.38] text-white">
+          <p className="text-[12.5px] font-semibold leading-[1.42] tracking-[-0.01em] text-white">
             I am a full stack, design engineer; top ~0.05% token user
             <br />
             &amp; have been coding since I was ~12
             <br />
             w/ over 18 years of professional experience
           </p>
-
-          <nav
-            aria-label="Links"
-            className="pointer-events-auto mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] font-medium text-white/55"
-            onClick={e => e.stopPropagation()}>
-            {BIO_LINKS.map((link, idx) => (
-              <span className="inline-flex items-center gap-1.5" key={link.label}>
-                {idx > 0 && (
-                  <span aria-hidden className="text-white/30">
-                    ·
-                  </span>
-                )}
-                <a
-                  className="transition-colors hover:text-white"
-                  href={link.href}
-                  rel={
-                    link.href.startsWith('http')
-                      ? 'noopener noreferrer'
-                      : undefined
-                  }
-                  target={link.href.startsWith('http') ? '_blank' : undefined}>
-                  {link.label}
-                </a>
-              </span>
-            ))}
-          </nav>
         </div>
+
+        <nav
+          aria-label="Links"
+          className="pointer-events-auto fixed bottom-[68px] left-[30px] z-20 flex flex-wrap items-center gap-x-2 text-[11.5px] font-medium tracking-[-0.005em] text-white/60 sm:bottom-[29px]"
+          onClick={e => e.stopPropagation()}>
+          {BIO_LINKS.map((link, idx) => (
+            <span className="inline-flex items-center gap-2" key={link.label}>
+              {idx > 0 && (
+                <span aria-hidden className="text-white/25">
+                  /
+                </span>
+              )}
+              <a
+                className="transition-colors hover:text-white"
+                href={link.href}
+                rel={
+                  link.href.startsWith('http')
+                    ? 'noopener noreferrer'
+                    : undefined
+                }
+                target={link.href.startsWith('http') ? '_blank' : undefined}>
+                {link.label}
+              </a>
+            </span>
+          ))}
+        </nav>
 
         <Code />
 

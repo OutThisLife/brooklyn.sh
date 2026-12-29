@@ -27,8 +27,9 @@ body,
 }
 
 html {
-  @apply font-sans tracking-tight cursor-none;
+  @apply tracking-tight cursor-none;
 
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   -moz-osx-font-smoothing: grayscale;
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
@@ -36,6 +37,12 @@ html {
   font-size: clamp(0.8125rem, 0.75rem + 0.2vw, 1rem);
   line-height: 1.75;
   text-rendering: optimizeLegibility;
+}
+
+pre,
+code,
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 img,

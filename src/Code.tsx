@@ -131,10 +131,10 @@ export default function Code() {
   return (
     <pre
       className="
-        pointer-events-auto fixed bottom-20 left-7 top-[116px] z-10 m-0
+        pointer-events-auto fixed bottom-16 left-[30px] top-[86px] z-10 m-0
         max-w-[55vw] overflow-x-hidden overflow-y-auto
         touch-pan-y select-text whitespace-pre
-        font-mono text-[11px] leading-snug tracking-tight
+        font-mono text-[11px] leading-[1.45] tracking-tight
       "
       style={{
         WebkitMaskImage: mask,
