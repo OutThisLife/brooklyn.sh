@@ -1,15 +1,17 @@
-import { Canvas } from '@react-three/fiber'
-import { Leva, button, useControls } from 'leva'
-import { Suspense, useState } from 'react'
+import { Leva, button, folder, useControls } from 'leva'
+import { useEffect, useRef } from 'react'
 
 import Code from './Code'
 import Cursor from './Cursor'
-import Env from './Env'
-import Scene from './Scene'
-import FX from './Scene/effects'
+import {
+  type SceneConfig,
+  type TypeGpuSceneHandle,
+  mountTypeGpuScene
+} from './gpu/scene'
 
 export default function App() {
-  const [stage, setStage] = useState<HTMLDivElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const handleRef = useRef<TypeGpuSceneHandle | null>(null)
 
   useControls('(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧ 🐇', {
     'Email Me': button(() => {
@@ -41,22 +43,108 @@ export default function App() {
     )
   })
 
+  const sceneControls = useControls({
+    bevel: { label: 'Bevel', max: 0.48, min: 0.02, step: 0.01, value: 0.35 },
+    codeMode: {
+      label: 'Code',
+      options: { 'Live WGSL': 'wgsl', TypeGPU: 'typegpu' },
+      value: 'typegpu' as 'typegpu' | 'wgsl'
+    },
+    color: { label: 'Color', value: '#f51155' },
+    fog: { label: 'Fog', value: '#f800a8' },
+    gridSize: { label: 'Grid Size', max: 20, min: 4, step: 1, value: 16 }
+  })
+
+  const fxControls = useControls(
+    'Effects',
+    {
+      bloom: folder({
+        bloomRadius: { max: 2, min: 0, step: 0.01, value: 0.95 },
+        bloomStrength: { max: 3, min: 0, step: 0.01, value: 0.35 },
+        bloomThreshold: { max: 1, min: 0, step: 0.01, value: 0.45 },
+        enableBloom: { value: true }
+      }),
+      grain: folder({
+        blendMode: {
+          options: {
+            Add: 0,
+            Multiply: 1,
+            Overlay: 2,
+            Screen: 3,
+            'Soft Light': 4
+          },
+          value: 0
+        },
+        enableGrain: { value: false },
+        intensity: { max: 1, min: 0, step: 0.003, value: 0.03 },
+        size: { max: 5, min: 0.5, step: 0.1, value: 0.5 },
+        speed: { max: 60, min: 0, step: 1, value: 12 }
+      })
+    },
+    { collapsed: true }
+  )
+
+  const config: SceneConfig = {
+    ...sceneControls,
+    ...fxControls,
+    codeMode: sceneControls.codeMode === 'wgsl' ? 'wgsl' : 'typegpu'
+  }
+
+  const configRef = useRef<SceneConfig>(config)
+
+  configRef.current = config
+
+  useEffect(() => {
+    handleRef.current?.updateConfig(configRef.current)
+  }, [sceneControls, fxControls])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+
+    if (!canvas) return
+
+    let disposed = false
+
+    mountTypeGpuScene(canvas, configRef.current)
+      .then(handle => {
+        if (disposed) {
+          handle.destroy()
+
+          return
+        }
+
+        handleRef.current = handle
+      })
+      .catch(err => {
+        console.error('TypeGPU init failed:', err)
+      })
+
+    return () => {
+      disposed = true
+      handleRef.current?.destroy()
+      handleRef.current = null
+    }
+  }, [])
+
   return (
     <>
-      <div className="fixed inset-0" ref={setStage}>
-        <Canvas
-          camera={{ zoom: 600 }}
-          dpr={[1, 1.5]}
-          eventPrefix="client"
-          eventSource={stage ?? undefined}
-          gl={{ antialias: true, powerPreference: 'high-performance' }}
-          orthographic>
-          <Suspense>
-            <Scene />
-            <Env />
-            <FX />
-          </Suspense>
-        </Canvas>
+      <div className="fixed inset-0 bg-black">
+        <canvas
+          className="fixed inset-0 h-full w-full"
+          onClick={e => handleRef.current?.clickAt(e.clientX, e.clientY)}
+          onPointerMove={e =>
+            handleRef.current?.setPointer(e.clientX, e.clientY)
+          }
+          ref={canvasRef}
+        />
+
+        <p className="pointer-events-none fixed left-7 top-6 z-20 max-w-[calc(100vw-3.5rem)] text-xs font-medium leading-snug text-white">
+          I am a full stack, design engineer; top ~0.05% token user
+          <br />
+          &amp; have been coding since I was ~12
+          <br />
+          w/ over 18 years of professional experience
+        </p>
 
         <Code />
 

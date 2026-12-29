@@ -1,6 +1,6 @@
 {
   "name": "brooklyn.sh",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "",
   "type": "module",
   "packageManager": "pnpm@11.5.3",
@@ -21,32 +21,27 @@
   },
   "dependencies": {
     "@nanostores/react": "^0.7.2",
-    "@react-three/drei": "^9.109.2",
-    "@react-three/fiber": "^8.16.8",
-    "gsap": "^3.12.5",
+    "@typegpu/gl": "^0.12.11",
+    "@typegpu/noise": "^0.12.1",
+    "@typegpu/sdf": "^0.12.2",
     "leva": "^0.9.35",
     "nanostores": "^0.10.3",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "three": "^0.167.1",
-    "three-stdlib": "^2.30.5"
+    "typegpu": "^0.12.12"
   },
   "devDependencies": {
-    "@react-three/eslint-plugin": "^0.1.1",
     "@types/node": "^22.1.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
-    "@types/three": "^0.167.1",
     "@typescript-eslint/eslint-plugin": "^8.0.0",
     "@typescript-eslint/parser": "^8.0.0",
     "@vitejs/plugin-react-swc": "^3.7.0",
+    "@webgpu/types": "^0.1.64",
     "autoprefixer": "^10.4.20",
     "eslint": "^9.8.0",
-    "eslint-config-airbnb-typescript-prettier": "^5.0.0",
     "eslint-import-resolver-typescript": "^3.6.1",
-    "eslint-plugin-hooks": "^0.4.3",
     "eslint-plugin-import": "^2.29.1",
-    "eslint-plugin-prettier": "^5.2.1",
     "eslint-plugin-react": "^7.35.0",
     "eslint-plugin-sort-destructure-keys": "^2.0.0",
     "eslint-plugin-sort-keys-fix": "^1.1.2",
@@ -57,6 +52,7 @@
     "tailwindcss": "^3.4.7",
     "typescript": "^5.5.4",
     "typescript-eslint": "^7.10.0",
+    "unplugin-typegpu": "^0.12.9",
     "vite": "^5.3.5",
     "vite-tsconfig-paths": "^4.3.2"
   }

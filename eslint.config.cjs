@@ -10,7 +10,6 @@ module.exports = tseslint.config({
     }
   },
   plugins: {
-    '@react-three': require('@react-three/eslint-plugin'),
     '@typescript-eslint': tseslint.plugin,
     import: require('eslint-plugin-import'),
     react: require('eslint-plugin-react'),

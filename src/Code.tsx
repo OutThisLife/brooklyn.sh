@@ -2,7 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useControls } from 'leva'
 import { useMemo } from 'react'
 
-import { $output } from './Scene/Output'
+import { $output } from './store'
 
 const mask =
   'linear-gradient(to bottom, transparent 0%, black 8%, black 88%, transparent 100%)'
