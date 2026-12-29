@@ -848,30 +848,30 @@ export async function mountTypeGpuScene(
     const outerLife = pop * (1.0 - std.smoothstep(0.54, POOF_LIFE_SEC, age))
     const k = sp * std.mix(0.11, 0.006, std.smoothstep(0.0, 0.34, age))
 
-    // Brief melting core bubble that splits cleanly into the randomized glass charms
+    // Brief melting core bubble that splits cleanly into dainty glass charms
     const cPos = std.add(
       origin,
-      d.vec3f(0.0, (0.28 + 0.24 * easeOut) * sp, 0.0)
+      d.vec3f(0.0, (0.26 + 0.2 * easeOut) * sp, 0.0)
     )
 
-    let best = sdSphere(std.sub(p, cPos), sp * 0.19 * centerLife)
+    let best = sdSphere(std.sub(p, cPos), sp * 0.13 * centerLife)
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 7; i++) {
       const fi = d.f32(i)
       const h1 = hash21(d.vec2f(fi * 1.73 + 0.5, seed * 9.17))
       const h2 = hash21(d.vec2f(fi * 3.19 + 1.4, seed * 5.41))
       const h3 = hash21(d.vec2f(fi * 4.91 + 2.3, seed * 3.73))
       const shapeRoll = hash21(d.vec2f(fi * 7.31 + 1.1, seed * 13.7))
-      const a = fi * 1.0472 + seed * 6.28318 + (h1 - 0.5) * 0.34
-      const radial = (0.18 + (0.32 + h1 * 0.3) * easeOut) * sp
-      const lift = (0.28 + (0.28 + h2 * 0.44) * easeOut) * sp
+      const a = fi * 0.8976 + seed * 6.28318 + (h1 - 0.5) * 0.34
+      const radial = (0.12 + (0.24 + h1 * 0.24) * easeOut) * sp
+      const lift = (0.26 + (0.24 + h2 * 0.38) * easeOut) * sp
 
       const lobePos = std.add(
         origin,
         d.vec3f(std.cos(a) * radial, lift, std.sin(a) * radial)
       )
 
-      const baseR = 0.145 + h3 * 0.095
+      const baseR = 0.088 + h3 * 0.058
       const r = sp * baseR * outerLife
       const relGrid = std.sub(p, lobePos)
       const boundDist = std.length(relGrid) - r * 1.42
@@ -880,7 +880,8 @@ export async function mountTypeGpuScene(
       if (boundDist < best + k + sp * 0.02) {
         let dLobe = sdSphere(relGrid, r)
 
-        if (shapeRoll >= 0.32) {
+        // ~44% glossy bubbles so bursts stay bubbly, mixed with dainty hearts, 5-pt stars & 4-pt sparkles
+        if (shapeRoll >= 0.44) {
           const qW = toWorldFn(relGrid)
 
           // Gentle playful 3D wobble (yaw + Z tilt) so pillow thickness & glass highlights catch the light
@@ -895,9 +896,9 @@ export async function mountTypeGpuScene(
           const st = std.sin(tilt)
           const qRot = d.vec3f(qx1 * ct - qW.y * st, qx1 * st + qW.y * ct, qz1)
 
-          if (shapeRoll < 0.58) {
+          if (shapeRoll < 0.66) {
             dLobe = sdGlassHeart(qRot, r)
-          } else if (shapeRoll < 0.8) {
+          } else if (shapeRoll < 0.84) {
             dLobe = sdGlassStar5(qRot, r)
           } else {
             dLobe = sdGlassSparkle4(qRot, r)
@@ -963,13 +964,13 @@ export async function mountTypeGpuScene(
 
             const boundCenter = std.add(
               originCell,
-              d.vec3f(0.0, sp * (0.46 + easeOut * 0.36), 0.0)
+              d.vec3f(0.0, sp * (0.4 + easeOut * 0.32), 0.0)
             )
 
             const toB = std.sub(boundCenter, ro)
             const projB = std.dot(toB, rd)
             const perpSq = std.dot(toB, toB) - projB * projB
-            const boundR = sp * 1.08
+            const boundR = sp * 0.86
 
             if (perpSq < boundR * boundR) {
               const halfChord = std.sqrt(
@@ -1069,149 +1070,147 @@ export async function mountTypeGpuScene(
 
                   const nW = std.normalize(toWorldFn(nGrid))
                   const ndotv = std.max(0.0, std.dot(nW, vDir))
-                  const fresnel = std.pow(1.0 - ndotv, 2.7)
-                  const rimEdge = std.pow(1.0 - ndotv, 1.35)
 
-                  // Glass optics: studio softbox reflection + internal back-wall caustic + TIR depth ring
+                  const topDome = std.clamp(
+                    std.dot(nW, keyDir) * 0.5 + 0.5,
+                    0.0,
+                    1.0
+                  )
+
+                  const fresnel = std.pow(1.0 - ndotv, 2.35)
+                  const rimEdge = std.pow(1.0 - ndotv, 1.25)
+
+                  // Bubbly pearlescent white blown-glass optics + whisper of cube color in the caustic/rim
                   const rDir = std.sub(std.mul(nW, 2.0 * ndotv), vDir)
 
                   const skyBand =
-                    std.smoothstep(0.54, 0.9, rDir.y) * (0.28 + 0.72 * fresnel)
+                    std.smoothstep(0.45, 0.88, rDir.y) * (0.38 + 0.62 * fresnel)
 
                   const caustic =
-                    std.pow(std.max(0.0, -std.dot(nW, keyDir)), 2.3) *
-                    (0.32 + 0.68 * rimEdge)
-
-                  const tirBand = std.exp(
-                    -(ndotv - 0.42) * (ndotv - 0.42) * 18.0
-                  )
+                    std.pow(std.max(0.0, -std.dot(nW, keyDir)), 2.2) *
+                    (0.3 + 0.7 * rimEdge)
 
                   const specPin = std.pow(
                     std.max(0.0, std.dot(nW, hDir)),
-                    110.0
+                    96.0
                   )
 
                   const specGlow = std.pow(
                     std.max(0.0, std.dot(nW, hDir)),
-                    18.0
+                    14.0
                   )
 
                   const specBounce = std.pow(
                     std.max(0.0, std.dot(nW, hBounce)),
-                    32.0
+                    24.0
                   )
 
-                  // Crystal-tinted glass interior: rich cube color concentrated at thicker rims, crystalline clear in center
-                  const glassBody = std.mul(
+                  // Luminous pearly-white glass body kissed with the cube's blush tint
+                  const pearlGlass = std.mix(
+                    d.vec3f(1.32, 1.24, 1.3),
                     cubeTint,
-                    (0.18 + 0.62 * rimEdge) * (1.0 - tirBand * 0.42)
+                    std.select(0.24, 0.08, isPoofHighlight)
                   )
 
-                  // Internal focused caustic glow on the lower-right glass wall (key light refracting through!)
+                  const glassBody = std.mul(
+                    pearlGlass,
+                    0.42 + 0.48 * topDome + 0.22 * rimEdge
+                  )
+
+                  // Soft cube-colored internal caustic glow along the lower-right inner edge
                   const causticCol = std.mul(
-                    std.mix(cubeTint, d.vec3f(1.25, 0.24, 0.72), 0.38),
-                    caustic * 1.15
+                    std.mix(cubeTint, d.vec3f(1.32, 0.78, 1.12), 0.52),
+                    caustic * 0.72
                   )
 
-                  // Prism chromatic dispersion along the grazing glass rim (rose -> electric orchid -> icy pearl)
+                  // Airy white-to-blush-lilac soap-bubble Fresnel rim
                   const prismPhase =
-                    (1.0 - ndotv) * 3.1 + nW.x * 0.9 - nW.y * 0.45 + age * 1.2
+                    (1.0 - ndotv) * 2.8 + nW.x * 0.85 - nW.y * 0.45 + age * 1.2
 
                   const prismT = 0.5 + 0.5 * std.sin(prismPhase)
 
-                  const prismRim = std.select(
-                    std.mix(
-                      d.vec3f(1.28, 0.16, 0.68),
-                      d.vec3f(0.84, 0.58, 1.42),
-                      prismT
-                    ),
-                    std.mix(
-                      d.vec3f(1.22, 0.78, 1.24),
-                      d.vec3f(0.84, 1.05, 1.45),
-                      prismT
-                    ),
-                    isPoofHighlight
+                  const prismRim = std.mix(
+                    d.vec3f(1.44, 1.26, 1.38),
+                    d.vec3f(1.18, 1.12, 1.46),
+                    prismT
                   )
 
                   let glassCol = std.add(
                     std.add(glassBody, causticCol),
-                    std.mul(prismRim, fresnel * 1.05 + rimEdge * 0.14)
+                    std.mul(prismRim, fresnel * 1.05 + rimEdge * 0.22)
                   )
 
-                  // Crisp studio softbox reflection band + razor-sharp wet glass specular glint
+                  // Crisp bright white studio reflection + wet bubble specular dot
                   glassCol = std.add(
                     glassCol,
                     std.mul(
-                      d.vec3f(1.45, 1.32, 1.42),
-                      skyBand * 0.46 + specPin * 1.45 + specGlow * 0.16
+                      d.vec3f(1.5, 1.46, 1.5),
+                      skyBand * 0.52 + specPin * 1.45 + specGlow * 0.24
                     )
                   )
 
                   glassCol = std.add(
                     glassCol,
                     std.mul(
-                      std.mix(cubeTint, d.vec3f(1.2, 0.7, 1.05), 0.45),
-                      specBounce * 0.42
+                      std.mix(cubeTint, d.vec3f(1.36, 1.12, 1.28), 0.65),
+                      specBounce * 0.36
                     )
                   )
 
                   // Smoked obsidian crystal glass in X-ray mode!
                   if (xray > 0.005) {
                     const xrayGlass = std.add(
-                      d.vec3f(0.02, 0.003, 0.016),
+                      d.vec3f(0.025, 0.004, 0.02),
                       std.add(
                         std.mul(
                           std.select(
-                            d.vec3f(1.32, 0.12, 0.62),
-                            d.vec3f(1.42, 1.32, 1.48),
+                            d.vec3f(1.36, 0.48, 0.96),
+                            d.vec3f(1.46, 1.38, 1.5),
                             isPoofHighlight
                           ),
-                          fresnel * 1.15 + skyBand * 0.3
+                          fresnel * 1.15 + skyBand * 0.35
                         ),
-                        std.mul(d.vec3f(1.45, 1.32, 1.42), specPin * 1.35)
+                        std.mul(d.vec3f(1.48, 1.42, 1.48), specPin * 1.35)
                       )
                     )
 
                     glassCol = std.mix(glassCol, xrayGlass, xray)
                   }
 
-                  // True glass translucency: see-through crystal center (0.16) -> bright reflective Fresnel shell (0.95)!
-                  const centerAlpha = std.mix(0.46, 0.15, inflate)
+                  // Bubbly glass translucency: airy see-through pearl center (0.2) -> bright luminous white rim (0.94)!
+                  const centerAlpha = std.mix(0.42, 0.2, inflate)
 
                   const shellAlpha = std.mix(
                     centerAlpha,
-                    0.95,
-                    std.clamp(fresnel * 1.15 + tirBand * 0.22, 0.0, 1.0)
+                    0.94,
+                    std.clamp(fresnel * 1.15 + rimEdge * 0.16, 0.0, 1.0)
                   )
 
                   const alpha =
                     puffFade *
                     std.clamp(
-                      shellAlpha + specPin * 0.75 + skyBand * 0.35 + caustic * 0.25,
+                      shellAlpha + specPin * 0.72 + skyBand * 0.38,
                       0.0,
-                      0.98
+                      0.97
                     )
 
                   accum = std.add(accum, std.mul(glassCol, transm * alpha))
                   transm = transm * (1.0 - alpha)
-                } else if (minDist < sp * 0.018) {
-                  // Crisp glass-edge silhouette AA
+                } else if (minDist < sp * 0.015) {
+                  // Crisp pearly-white glass silhouette AA
                   const aa =
-                    (1.0 - std.smoothstep(0.0, sp * 0.018, minDist)) *
+                    (1.0 - std.smoothstep(0.0, sp * 0.015, minDist)) *
                     puffFade *
                     0.34
 
-                  const aaTint = std.mix(
-                    cubeTint,
-                    d.vec3f(1.25, 0.76, 1.12),
-                    0.58
+                  accum = std.add(
+                    accum,
+                    std.mul(d.vec3f(1.42, 1.3, 1.38), transm * aa)
                   )
-
-                  accum = std.add(accum, std.mul(aaTint, transm * aa))
                   transm = transm * (1.0 - aa)
                 }
 
-                // 8 tiny glossy glass micro-droplets arcing out around the charms
+                // 8 tiny dainty white-pearl micro-bubbles arcing out around the charms
                 for (let i = 0; i < 8; i++) {
                   const fi = d.f32(i)
                   const h1 = hash21(d.vec2f(fi * 1.31 + 0.7, pf.z * 7.13))
@@ -1223,10 +1222,10 @@ export async function mountTypeGpuScene(
                     const su = std.clamp(tSpark / 0.88, 0.0, 1.0)
                     const sEase = 1.0 - (1.0 - su) * (1.0 - su)
                     const sa = fi * 0.7854 + pf.z * 4.3 + h1 * 0.8
-                    const sRadDist = (0.36 + h3 * 0.56) * sp * sEase
+                    const sRadDist = (0.28 + h3 * 0.42) * sp * sEase
 
                     const sLift =
-                      (0.38 + h2 * 0.34 + sEase * 0.58 - su * su * 0.16) * sp
+                      (0.32 + h2 * 0.28 + sEase * 0.48 - su * su * 0.14) * sp
 
                     const spPos = std.add(
                       originCell,
@@ -1241,7 +1240,7 @@ export async function mountTypeGpuScene(
                       std.smoothstep(0.0, 0.08, tSpark) *
                       (1.0 - std.smoothstep(0.38, 0.9, tSpark))
 
-                    const sRad = sp * (0.022 + h2 * 0.026) * sFade
+                    const sRad = sp * (0.016 + h2 * 0.02) * sFade
                     const toS = std.sub(spPos, ro)
                     const projS = std.dot(toS, rd)
 
@@ -1261,24 +1260,29 @@ export async function mountTypeGpuScene(
 
                         const sFres = std.pow(
                           1.0 - std.max(0.0, std.dot(sNormW, vDir)),
-                          2.2
+                          2.0
                         )
 
                         const sSpec = std.pow(
                           std.max(0.0, std.dot(sNormW, hDir)),
-                          64.0
+                          56.0
                         )
 
                         const dropCol = std.add(
-                          std.mul(cubeTint, 0.24 + 0.55 * sFres),
-                          std.add(
-                            std.mul(d.vec3f(1.2, 0.62, 1.08), sFres * 0.78),
-                            std.mul(d.vec3f(1.48, 1.36, 1.44), sSpec * 1.25)
-                          )
+                          std.mul(
+                            d.vec3f(1.36, 1.24, 1.32),
+                            0.48 + 0.55 * sFres
+                          ),
+                          std.mul(d.vec3f(1.5, 1.46, 1.5), sSpec * 1.2)
                         )
 
                         const dropA =
-                          sFade * std.clamp(0.24 + sFres * 0.72 + sSpec * 0.6, 0.0, 0.96)
+                          sFade *
+                          std.clamp(
+                            0.28 + sFres * 0.68 + sSpec * 0.55,
+                            0.0,
+                            0.96
+                          )
 
                         accum = std.add(accum, std.mul(dropCol, transm * dropA))
                         transm = transm * (1.0 - dropA)
