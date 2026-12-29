@@ -126,15 +126,24 @@ export default function App() {
     }
   }, [])
 
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      handleRef.current?.setPointer(e.clientX, e.clientY)
+    }
+
+    window.addEventListener('pointermove', onPointerMove, { passive: true })
+
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove)
+    }
+  }, [])
+
   return (
     <>
       <div className="fixed inset-0 bg-black">
         <canvas
           className="fixed inset-0 h-full w-full"
           onClick={e => handleRef.current?.clickAt(e.clientX, e.clientY)}
-          onPointerMove={e =>
-            handleRef.current?.setPointer(e.clientX, e.clientY)
-          }
           ref={canvasRef}
         />
 

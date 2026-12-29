@@ -194,10 +194,8 @@ const cellAngleFn = tgpu.fn([d.f32, d.f32], d.f32)((time, seed) => {
     eased = 1.0 - k * k * k * 0.5
   }
 
-  // Start 1 quarter-turn in on x-rotators (shows tex0 bunny on top), 0 on z-rotators (clean cushion, flips to tex1 later).
-  const initTurn = std.select(0.0, 1.0, seed < 0.5)
-
-  return (initTurn + cycle + eased) * 1.5707963
+  // Start at 0 (clean cushions at load) so bunnies & heart faces roll in on the first turn, matching Particle.tsx.
+  return (cycle + eased) * 1.5707963
 })
 
 const cellPulseFn = tgpu.fn([d.f32, d.f32], d.f32)((time, seed) => {
@@ -497,7 +495,7 @@ export async function mountTypeGpuScene(
     const center = d.vec3f((cell.x + off) * sp, 0.0, (cell.y + off) * sp)
     const toC = std.sub(center, ro)
     const proj = std.dot(toC, rd)
-    const maxR = sp * 1.05
+    const maxR = sp * 1.12
     const perpSq = std.dot(toC, toC) - proj * proj
 
     if (perpSq > maxR * maxR || proj - maxR > bestT) {
@@ -524,10 +522,10 @@ export async function mountTypeGpuScene(
     const rad = half * uniforms.$.bevel
     const outer = d.vec3f(half, half, half)
     const tEnd = std.min(slab.y, bestT)
-    const eps = half * 0.002
+    const eps = half * 0.0015
     let t = std.max(slab.x, 0.0)
 
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 24; i++) {
       const p = std.add(roL, std.mul(rdL, t))
       const dist = sdRoundedBox3d(p, outer, rad)
 
@@ -668,8 +666,11 @@ export async function mountTypeGpuScene(
         d.vec2f(pPlane.x / sp - off, pPlane.z / sp - off)
       )
 
-      // Full 3x3 neighborhood around y=0 hit in front-to-back order.
+      // Extended 12-cell neighborhood (3-ALU sphere-rejected) so 45-deg rotated cube corners never clip!
       const candidates = [
+        d.vec2f(2.0, 2.0),
+        d.vec2f(2.0, 1.0),
+        d.vec2f(1.0, 2.0),
         d.vec2f(1.0, 1.0),
         d.vec2f(1.0, 0.0),
         d.vec2f(0.0, 1.0),
@@ -684,7 +685,7 @@ export async function mountTypeGpuScene(
       let bestT = d.f32(1000000)
       let winCell = d.vec2f(base.x, base.y)
 
-      for (let i = 0; i < 9; i++) {
+      for (let i = 0; i < 12; i++) {
         const c = std.add(base, candidates[i])
         const tHit = intersectCell(ro, rd, c, bestT)
 
@@ -722,17 +723,24 @@ export async function mountTypeGpuScene(
         const q = std.div(local, half)
         const aq = std.abs(q)
 
-        // Exact face UVs in [0, 1] matching ExtrudeGeometry caps
+        // Exact face UVs in [0, 1] matching ExtrudeGeometry caps cleanly
         let faceUv = d.vec2f(q.x * 0.5 + 0.5, q.z * 0.5 + 0.5)
 
         if (aq.x >= aq.y && aq.x >= aq.z) {
           faceUv = d.vec2f(q.z * 0.5 + 0.5, 0.5 - q.y * 0.5)
         } else if (aq.z >= aq.x && aq.z >= aq.y) {
-          faceUv = d.vec2f(q.x * 0.5 + 0.5, 0.5 - q.y * 0.5)
+          faceUv = d.vec2f(0.5 - q.x * 0.5, 0.5 - q.y * 0.5)
         }
 
+        // Exact Material.tsx hover vector: mv = (uMouse - (hitPos - center) - worldHit).xy
         const worldHit = toWorldFn(hitPos)
-        const mv = std.sub(uniforms.$.mouseWorld.xy, worldHit.xy)
+        const relGrid = std.sub(hitPos, center)
+
+        const mv = std.sub(
+          std.sub(uniforms.$.mouseWorld.xy, relGrid.xy),
+          worldHit.xy
+        )
+
         const mvLen = std.length(mv)
 
         // Exact ExtrudeGeometry cap UV scale (full 1.30 bevelled width -> centered st)
@@ -758,6 +766,7 @@ export async function mountTypeGpuScene(
           d.vec2f(1.0, 1.0)
         )
 
+        // Exact Material.tsx: tex0 (bunny) on isBack, tex1 (heart face) on isBottom; highlight always shows tex0 (bunny)
         const sample0 = std.textureSampleLevel(
           tex0View.$,
           linearSampler.$,
@@ -777,11 +786,10 @@ export async function mountTypeGpuScene(
             std.abs(winCell.y - uniforms.$.highlightCell.y) <
           0.1
 
-        // Exact Material.tsx face selection: isBottom + isBack (plus highlight always shows bunny on top)
+        // Exact Material.tsx face selection: isBottom (-Y) + isBack (-Z) only (zero double stickers)
         const isBottom = std.step(q.y, -0.58)
         const isBack = std.step(q.z, -0.58)
-        const isTopHighlight = std.select(0.0, std.step(0.58, q.y), isHighlight)
-        const faceMask = std.min(isBottom + isBack + isTopHighlight, 1.0)
+        const faceMask = std.min(isBottom + isBack, 1.0)
 
         const texSample = std.mix(
           sample0,
@@ -791,14 +799,16 @@ export async function mountTypeGpuScene(
 
         const linAlpha = std.select(0.0, texSample.a * faceMask, inTex)
 
-        // Exact Material.tsx inversion near cursor: lin.rgb = mix(lin.rgb, 1. - lin.rgb, d)
+        // Exact Material.tsx hover radius: 1 - smoothstep(0.2, 0.745, length(mv))
+        // Fades bright bunny -> invisible at r~0.47 -> velvety deep burgundy inside r<0.45
         const invFactor = 1.0 - std.smoothstep(0.2, 0.745, mvLen)
 
-        const linRgb = std.mix(
-          texSample.rgb,
-          std.sub(d.vec3f(1.0, 1.0, 1.0), texSample.rgb),
-          invFactor
+        const invTarget = std.add(
+          std.mul(std.sub(d.vec3f(1.0, 1.0, 1.0), texSample.rgb), 0.8),
+          d.vec3f(0.08, 0.08, 0.08)
         )
+
+        const linRgb = std.mix(texSample.rgb, invTarget, invFactor)
 
         // Exact Three.js shader order: map_fragment runs BEFORE color_fragment!
         const edgeDist = std.length(
