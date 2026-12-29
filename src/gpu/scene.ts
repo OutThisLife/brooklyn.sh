@@ -44,33 +44,7 @@ export interface SceneConfig {
   speed: number
 }
 
-const Uniforms = d.struct({
-  activePoofs: d.f32,
-  bevel: d.f32,
-  color: d.vec3f,
-  fog: d.vec3f,
-  gridOffset: d.f32,
-  gridSize: d.f32,
-  halfView: d.vec2f,
-  highlightCell: d.vec2f,
-  mouseWorld: d.vec3f,
-  poofs: d.arrayOf(d.vec4f, MAX_POOFS),
-  spacing: d.f32,
-  time: d.f32
-})
-
-const PostUniforms = d.struct({
-  blendMode: d.f32,
-  bloomEnabled: d.f32,
-  bloomRadius: d.f32,
-  bloomStrength: d.f32,
-  bloomThreshold: d.f32,
-  grainEnabled: d.f32,
-  grainIntensity: d.f32,
-  grainSize: d.f32,
-  grainTime: d.f32,
-  texelSize: d.vec2f
-})
+// All uniforms use flat vec2f/vec4f/mat4x4f (no structs) so both WebGPU AND @typegpu/gl WebGL2 bind 100% of uniforms.
 
 // Convert sRGB hex directly to Three.js linear RGB.
 const hexToLinearVec3 = (hex: string): d.v3f => {
@@ -417,32 +391,76 @@ export async function mountTypeGpuScene(
   const initBw = Math.max(1, Math.ceil(initPw / 4))
   const initBh = Math.max(1, Math.ceil(initPh / 4))
 
-  const uniforms = root.createUniform(Uniforms, {
-    activePoofs: 0,
-    bevel: config.bevel,
-    color: hexToLinearVec3(config.color),
-    fog: hexToLinearVec3(config.fog),
-    gridOffset: config.gridSize % 2 === 0 ? 0.5 : 0,
-    gridSize: config.gridSize,
-    halfView: d.vec2f(widthCss / 1200, heightCss / 1200),
-    highlightCell: d.vec2f(0, 0),
-    mouseWorld: d.vec3f(0, 0, 0),
-    poofs: Array.from({ length: MAX_POOFS }, () => d.vec4f(0, 0, -100, 0)),
-    spacing: 0.28,
-    time: 0
-  })
+  const initCol = hexToLinearVec3(config.color)
+  const initFog = hexToLinearVec3(config.fog)
 
-  const postUniforms = root.createUniform(PostUniforms, {
-    blendMode: config.blendMode,
-    bloomEnabled: config.enableBloom ? 1 : 0,
-    bloomRadius: config.bloomRadius,
-    bloomStrength: config.bloomStrength,
-    bloomThreshold: config.bloomThreshold,
-    grainEnabled: config.enableGrain ? 1 : 0,
-    grainIntensity: config.intensity,
-    grainSize: config.size,
-    grainTime: 0,
-    texelSize: d.vec2f(1 / initBw, 1 / initBh)
+  const emptyPoofMat = d.mat4x4f(
+    d.vec4f(0, 0, -100, 0),
+    d.vec4f(0, 0, -100, 0),
+    d.vec4f(0, 0, -100, 0),
+    d.vec4f(0, 0, -100, 0)
+  )
+
+  // Flat vector/matrix uniforms (100% compatible with both WebGPU and @typegpu/gl WebGL2!)
+  const uScene0 = root.createUniform(
+    d.vec4f,
+    d.vec4f(0, 0.28, config.bevel, config.gridSize % 2 === 0 ? 0.5 : 0)
+  )
+
+  const uScene1 = root.createUniform(
+    d.vec4f,
+    d.vec4f(widthCss / 1200, heightCss / 1200, 0, 0)
+  )
+
+  const uColor = root.createUniform(
+    d.vec4f,
+    d.vec4f(initCol.x, initCol.y, initCol.z, 0)
+  )
+
+  const uFog = root.createUniform(
+    d.vec4f,
+    d.vec4f(initFog.x, initFog.y, initFog.z, config.gridSize)
+  )
+
+  const uMouse = root.createUniform(d.vec4f, d.vec4f(0, 0, 0, 0))
+  const uPoofsA = root.createUniform(d.mat4x4f, emptyPoofMat)
+  const uPoofsB = root.createUniform(d.mat4x4f, emptyPoofMat)
+
+  const uPost0 = root.createUniform(
+    d.vec4f,
+    d.vec4f(
+      config.enableBloom ? 1 : 0,
+      config.bloomRadius,
+      config.bloomStrength,
+      config.bloomThreshold
+    )
+  )
+
+  const uPost1 = root.createUniform(
+    d.vec4f,
+    d.vec4f(config.enableGrain ? 1 : 0, config.intensity, config.size, 0)
+  )
+
+  const uTexel = root.createUniform(d.vec2f, d.vec2f(1 / initBw, 1 / initBh))
+
+  const getPoofSlot = tgpu.fn([d.i32], d.vec4f)(idx => {
+    'use gpu'
+
+    if (idx === 0) return uPoofsA.$.columns[0]
+
+    if (idx === 1) return uPoofsA.$.columns[1]
+
+    if (idx === 2) return uPoofsA.$.columns[2]
+
+    if (idx === 3) return uPoofsA.$.columns[3]
+
+    if (idx === 4) return uPoofsB.$.columns[0]
+
+    if (idx === 5) return uPoofsB.$.columns[1]
+
+    if (idx === 6) return uPoofsB.$.columns[2]
+
+    return uPoofsB.$.columns[3]
   })
 
   const singleTexLayout = tgpu.bindGroupLayout({
@@ -513,9 +531,9 @@ export async function mountTypeGpuScene(
       'use gpu'
       let s = cellPulseFn(time, seed)
 
-      if (uniforms.$.activePoofs > 0.5) {
+      if (uColor.$.w > 0.5) {
         for (let i = 0; i < MAX_POOFS; i++) {
-          const pf = uniforms.$.poofs[i]
+          const pf = getPoofSlot(i)
 
           if (pf.w > 0.5) {
             const dCell = std.abs(cell.x - pf.x) + std.abs(cell.y - pf.y)
@@ -552,8 +570,10 @@ export async function mountTypeGpuScene(
     d.f32
   )((ro, rd, cell, bestT) => {
     'use gpu'
-    const sp = uniforms.$.spacing
-    const off = uniforms.$.gridOffset
+    const time = uScene0.$.x
+    const sp = uScene0.$.y
+    const bevel = uScene0.$.z
+    const off = uScene0.$.w
     const center = d.vec3f((cell.x + off) * sp, 0.0, (cell.y + off) * sp)
     const toC = std.sub(center, ro)
     const proj = std.dot(toC, rd)
@@ -565,14 +585,14 @@ export async function mountTypeGpuScene(
     }
 
     const seed = cellSeedFn(cell)
-    const sc = cellScaleFn(cell, uniforms.$.time, seed)
+    const sc = cellScaleFn(cell, time, seed)
     const half = sp * 0.572 * sc
 
     if (half < 0.001) {
       return 1000000.0
     }
 
-    const angle = cellAngleFn(uniforms.$.time, seed)
+    const angle = cellAngleFn(time, seed)
     const roL = rotateLocalCell(std.sub(ro, center), angle, seed)
     const rdL = rotateLocalCell(rd, angle, seed)
     const slab = intersectBox(roL, rdL, half)
@@ -581,7 +601,7 @@ export async function mountTypeGpuScene(
       return 1000000.0
     }
 
-    const rad = half * uniforms.$.bevel
+    const rad = half * bevel
     const outer = d.vec3f(half, half, half)
     const tEnd = std.min(slab.y, bestT)
     const eps = half * 0.0015
@@ -611,22 +631,21 @@ export async function mountTypeGpuScene(
       'use gpu'
       let glow = d.vec3f(0, 0, 0)
 
-      if (uniforms.$.activePoofs < 0.5) {
+      if (uColor.$.w < 0.5) {
         return glow
       }
 
-      const sp = uniforms.$.spacing
-      const time = uniforms.$.time
+      const time = uScene0.$.x
+      const sp = uScene0.$.y
+      const off = uScene0.$.w
 
       for (let slot = 0; slot < MAX_POOFS; slot++) {
-        const pf = uniforms.$.poofs[slot]
+        const pf = getPoofSlot(slot)
 
         if (pf.w > 0.5) {
           const age = time - pf.z
 
           if (age >= 0.0 && age < POOF_LIFE_SEC) {
-            const off = uniforms.$.gridOffset
-
             const originCell = d.vec3f(
               (pf.x + off) * sp,
               0.0,
@@ -709,18 +728,20 @@ export async function mountTypeGpuScene(
     fragment: ({ uv }) => {
       'use gpu'
       const ndc = d.vec2f(uv.x * 2.0 - 1.0, (1.0 - uv.y) * 2.0 - 1.0)
+      const time = uScene0.$.x
+      const sp = uScene0.$.y
+      const bevel = uScene0.$.z
+      const off = uScene0.$.w
 
       const rayWorldOrigin = d.vec3f(
-        ndc.x * uniforms.$.halfView.x,
-        ndc.y * uniforms.$.halfView.y,
+        ndc.x * uScene1.$.x,
+        ndc.y * uScene1.$.y,
         5.0
       )
 
       const ro = toGridFn(rayWorldOrigin)
       const rd = std.normalize(toGridFn(d.vec3f(0.0, 0.0, -1.0)))
 
-      const sp = uniforms.$.spacing
-      const off = uniforms.$.gridOffset
       const tPlane = -ro.y / rd.y
       const pPlane = std.add(ro, std.mul(rd, tPlane))
 
@@ -757,14 +778,16 @@ export async function mountTypeGpuScene(
         }
       }
 
+      const fogRgb = d.vec3f(uFog.$.x, uFog.$.y, uFog.$.z)
+
       // Linear background (deep magenta-black under fog)
-      let linCol = std.mul(uniforms.$.fog, 0.08)
+      let linCol = std.mul(fogRgb, 0.08)
 
       if (bestT < 999999.0) {
         const hitPos = std.add(ro, std.mul(rd, bestT))
         const seed = cellSeedFn(winCell)
-        const angle = cellAngleFn(uniforms.$.time, seed)
-        const sc = cellScaleFn(winCell, uniforms.$.time, seed)
+        const angle = cellAngleFn(time, seed)
+        const sc = cellScaleFn(winCell, time, seed)
 
         const center = d.vec3f(
           (winCell.x + off) * sp,
@@ -774,7 +797,7 @@ export async function mountTypeGpuScene(
 
         const local = rotateLocalCell(std.sub(hitPos, center), angle, seed)
         const half = std.max(0.0001, sp * 0.572 * sc)
-        const rad = half * uniforms.$.bevel
+        const rad = half * bevel
         const inner = d.vec3f(half - rad, half - rad, half - rad)
 
         // Exact analytical normal -> unrotate to grid -> world
@@ -799,7 +822,7 @@ export async function mountTypeGpuScene(
         const relGrid = std.sub(hitPos, center)
 
         const mv = std.sub(
-          std.sub(uniforms.$.mouseWorld.xy, relGrid.xy),
+          std.sub(d.vec2f(uMouse.$.x, uMouse.$.y), relGrid.xy),
           worldHit.xy
         )
 
@@ -814,7 +837,7 @@ export async function mountTypeGpuScene(
         const spun = std.add(
           rotate2d(
             std.sub(st, d.vec2f(0.5, 0.5)),
-            mvLen * 3.1415926 + uniforms.$.time * 0.15
+            mvLen * 3.1415926 + time * 0.15
           ),
           d.vec2f(0.5, 0.5)
         )
@@ -844,8 +867,7 @@ export async function mountTypeGpuScene(
         )
 
         const isHighlight =
-          std.abs(winCell.x - uniforms.$.highlightCell.x) +
-            std.abs(winCell.y - uniforms.$.highlightCell.y) <
+          std.abs(winCell.x - uScene1.$.z) + std.abs(winCell.y - uScene1.$.w) <
           0.1
 
         // Exact Material.tsx face selection: isBottom (-Y) + isBack (-Z) only (zero double stickers)
@@ -891,7 +913,7 @@ export async function mountTypeGpuScene(
 
         // Multiply by linear instanceColor (#f51155 or #ffffff on highlight)
         const instanceCol = std.select(
-          uniforms.$.color,
+          d.vec3f(uColor.$.x, uColor.$.y, uColor.$.z),
           d.vec3f(1.0, 1.0, 1.0),
           isHighlight
         )
@@ -979,11 +1001,7 @@ export async function mountTypeGpuScene(
           linCol = std.mul(linCol, 1.32)
         }
 
-        linCol = std.mix(
-          linCol,
-          uniforms.$.fog,
-          std.clamp(fogMix, 0.0, 1.0)
-        )
+        linCol = std.mix(linCol, fogRgb, std.clamp(fogMix, 0.0, 1.0))
       }
 
       // Composite SDF poof pearls in linear space
@@ -1004,13 +1022,13 @@ export async function mountTypeGpuScene(
       let outCol = linearToSrgb(acesFilmic(linCol))
 
       // Inline film grain for direct single-pass WebGL2 fallback mode
-      if (useWebGL && postUniforms.$.grainEnabled > 0.5) {
+      if (useWebGL && uPost1.$.x > 0.5) {
         const gUv = std.add(
-          std.mul(uv, postUniforms.$.grainSize * 200.0),
-          d.vec2f(postUniforms.$.grainTime, postUniforms.$.grainTime * 1.37)
+          std.mul(uv, uPost1.$.z * 200.0),
+          d.vec2f(uPost1.$.w, uPost1.$.w * 1.37)
         )
 
-        const n = (hash21(gUv) * 2.0 - 1.0) * postUniforms.$.grainIntensity
+        const n = (hash21(gUv) * 2.0 - 1.0) * uPost1.$.y
 
         outCol = std.clamp(
           std.add(outCol, d.vec3f(n, n, n)),
@@ -1032,11 +1050,8 @@ export async function mountTypeGpuScene(
         fragment: ({ uv }) => {
           'use gpu'
 
-          const stepX =
-            postUniforms.$.texelSize.x *
-            (1.1 + postUniforms.$.bloomRadius * 1.8)
-
-          const thresh = std.max(0.62, postUniforms.$.bloomThreshold)
+          const stepX = uTexel.$.x * (1.1 + uPost0.$.y * 1.8)
+          const thresh = std.max(0.62, uPost0.$.w)
           const weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216]
           let acc = d.vec3f(0.0, 0.0, 0.0)
 
@@ -1074,10 +1089,7 @@ export async function mountTypeGpuScene(
         fragment: ({ uv }) => {
           'use gpu'
 
-          const stepY =
-            postUniforms.$.texelSize.y *
-            (1.1 + postUniforms.$.bloomRadius * 1.8)
-
+          const stepY = uTexel.$.y * (1.1 + uPost0.$.y * 1.8)
           const weights = [0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216]
           let acc = d.vec3f(0.0, 0.0, 0.0)
 
@@ -1121,7 +1133,7 @@ export async function mountTypeGpuScene(
 
           let color = d.vec3f(base.x, base.y, base.z)
 
-          if (postUniforms.$.bloomEnabled > 0.5) {
+          if (uPost0.$.x > 0.5) {
             const bloom = std.textureSampleLevel(
               compositeLayout.$.bloomTex,
               linearSampler.$,
@@ -1129,22 +1141,16 @@ export async function mountTypeGpuScene(
               d.f32(0)
             ).rgb
 
-            color = std.add(
-              color,
-              std.mul(bloom, postUniforms.$.bloomStrength * 1.15)
-            )
+            color = std.add(color, std.mul(bloom, uPost0.$.z * 1.15))
           }
 
-          if (postUniforms.$.grainEnabled > 0.5) {
+          if (uPost1.$.x > 0.5) {
             const gUv = std.add(
-              std.mul(uv, postUniforms.$.grainSize * 200.0),
-              d.vec2f(
-                postUniforms.$.grainTime,
-                postUniforms.$.grainTime * 1.37
-              )
+              std.mul(uv, uPost1.$.z * 200.0),
+              d.vec2f(uPost1.$.w, uPost1.$.w * 1.37)
             )
 
-            const n = (hash21(gUv) * 2.0 - 1.0) * postUniforms.$.grainIntensity
+            const n = (hash21(gUv) * 2.0 - 1.0) * uPost1.$.y
 
             color = std.add(color, d.vec3f(n, n, n))
           }
@@ -1270,36 +1276,48 @@ export async function mountTypeGpuScene(
       }
     }
 
-    uniforms.write({
-      activePoofs: hasActivePoof,
-      bevel: config.bevel,
-      color: hexToLinearVec3(config.color),
-      fog: hexToLinearVec3(config.fog),
-      gridOffset: config.gridSize % 2 === 0 ? 0.5 : 0,
-      gridSize: config.gridSize,
-      halfView: d.vec2f(halfW, halfH),
-      highlightCell: d.vec2f(highlightX, highlightZ),
-      mouseWorld: d.vec3f(mouseWorldX, mouseWorldY, 0),
-      poofs: poofVecs,
-      spacing: currentSpacing,
-      time: elapsed
-    })
+    const linColor = hexToLinearVec3(config.color)
+    const linFog = hexToLinearVec3(config.fog)
+
+    uScene0.write(
+      d.vec4f(
+        elapsed,
+        currentSpacing,
+        config.bevel,
+        config.gridSize % 2 === 0 ? 0.5 : 0
+      )
+    )
+    uScene1.write(d.vec4f(halfW, halfH, highlightX, highlightZ))
+    uColor.write(d.vec4f(linColor.x, linColor.y, linColor.z, hasActivePoof))
+    uFog.write(d.vec4f(linFog.x, linFog.y, linFog.z, config.gridSize))
+    uMouse.write(d.vec4f(mouseWorldX, mouseWorldY, 0, 0))
+    uPoofsA.write(
+      d.mat4x4f(poofVecs[0], poofVecs[1], poofVecs[2], poofVecs[3])
+    )
+    uPoofsB.write(
+      d.mat4x4f(poofVecs[4], poofVecs[5], poofVecs[6], poofVecs[7])
+    )
 
     const bw = Math.max(1, Math.ceil(canvas.width / 4))
     const bh = Math.max(1, Math.ceil(canvas.height / 4))
 
-    postUniforms.write({
-      blendMode: config.blendMode,
-      bloomEnabled: config.enableBloom ? 1 : 0,
-      bloomRadius: config.bloomRadius,
-      bloomStrength: config.bloomStrength,
-      bloomThreshold: config.bloomThreshold,
-      grainEnabled: config.enableGrain ? 1 : 0,
-      grainIntensity: config.intensity,
-      grainSize: config.size,
-      grainTime,
-      texelSize: d.vec2f(1 / bw, 1 / bh)
-    })
+    uPost0.write(
+      d.vec4f(
+        config.enableBloom ? 1 : 0,
+        config.bloomRadius,
+        config.bloomStrength,
+        config.bloomThreshold
+      )
+    )
+    uPost1.write(
+      d.vec4f(
+        config.enableGrain ? 1 : 0,
+        config.intensity,
+        config.size,
+        grainTime
+      )
+    )
+    uTexel.write(d.vec2f(1 / bw, 1 / bh))
 
     if (
       offscreen &&
